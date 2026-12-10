@@ -870,6 +870,7 @@ function textHash(str) {
 // SERIOUS incidents are announced from the run log ("SERIOUS NEW:"), since posts keep their footer.
 // Run logs (from runlog_write) go to Discord's log channel; an ESCALATE line wakes the full task
 // at once; a "SERIOUS NEW: <post first line>" line sends a high-priority Pushover once.
+const NOTHING_NEW = /^[("'*_\s-]*(none|n\/a|nothing|no(ne)? (new|serious|locked)\b|0\b)/i;
 async function notifyRunlogs(env) {
   if (!env.SEEN || !dbOf(env)) return;
   const db = await store(env);
@@ -889,6 +890,7 @@ async function notifyRunlogs(env) {
     if (/^no new alerts\.?$/i.test(body)) { await env.SEEN.put(key, "1", { expirationTtl: 7 * 86400 }); continue; }
     for (const m of String(r.text).matchAll(/SERIOUS NEW:\s*([^\n]+)/g)) {
       const what = m[1].trim().slice(0, 200);
+      if (NOTHING_NEW.test(what)) continue; // "SERIOUS NEW: none." is the run saying there was nothing
       const sk = `serious:${textHash(what.toLowerCase())}`;
       if (await env.SEEN.get(sk)) continue;
       await env.SEEN.put(sk, "1", { expirationTtl: 7 * 86400 });
@@ -900,7 +902,7 @@ async function notifyRunlogs(env) {
     // or posted. Urgent do-not-publish notice, once per post line.
     for (const m of String(r.text).matchAll(/LOCKED NEW:\s*([^\n]+)/g)) {
       const what = m[1].trim().slice(0, 200);
-      if (/^(none|n\/a)\b/i.test(what)) continue;
+      if (NOTHING_NEW.test(what)) continue;
       const lk = `locked:${textHash(what.toLowerCase())}`;
       if (await env.SEEN.get(lk)) continue;
       await env.SEEN.put(lk, "1", { expirationTtl: 7 * 86400 });
