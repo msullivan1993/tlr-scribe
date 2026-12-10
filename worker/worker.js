@@ -1057,14 +1057,17 @@ const outNum = (v) => { const n = Number(v && typeof v === "object" ? v.val : v)
 
 // Kubra: currentState names the live data folder and the deployed configuration; the configuration names the county report.
 function kubraCountyReport(cfg) {
-  let found = null;
+  // A county report (every county) is preferred; else a county map layer (only counties with outages: FirstEnergy),
+  // returned as "layer:<path>" so an empty one is not an error.
+  let report = null, layer = null;
   const walk = (o) => {
-    if (found || !o || typeof o !== "object") return;
-    if (o.areaType === "county" && typeof o.source === "string") { found = o.source; return; }
+    if (report || !o || typeof o !== "object") return;
+    if (o.areaType === "county" && typeof o.source === "string") { report = o.source; return; }
+    if (o.areaType === "county" && !layer && Array.isArray(o.source) && typeof o.source[0] === "string") layer = o.source[0];
     for (const v of Object.values(o)) walk(typeof v === "string" && /^[[{]/.test(v) ? safeParse(v) : v);
   };
   walk(cfg);
-  return found;
+  return report || (layer ? "layer:" + layer : null);
 }
 async function kubraCounties(env, src) {
   const [sc, view] = src.rest.split("/").map((x) => x.trim());
@@ -1078,10 +1081,11 @@ async function kubraCounties(env, src) {
   let rep = env.SEEN ? await env.SEEN.get(ck) : null;
   if (!rep) {
     rep = kubraCountyReport(await outageJson(`${base}configuration/${deploy}?preview=false`));
-    if (!rep || !/^[\w./-]+\.json$/.test(rep)) throw new Error("kubra map has no county report");
+    if (!rep || !/^(layer:)?[\w./-]+\.json$/.test(rep)) throw new Error("kubra map has no county report");
     if (env.SEEN) await env.SEEN.put(ck, rep, { expirationTtl: 86400 });
   }
-  const data = await outageJson(`https://kubra.io/${folder}/${rep.replace(/^\/+/, "")}`);
+  const isLayer = rep.startsWith("layer:");
+  const data = await outageJson(`https://kubra.io/${folder}/${rep.replace(/^layer:/, "").replace(/^\/+/, "")}`);
   const rows = [];
   const walk = (o, st) => {
     if (!o || typeof o !== "object") return;
@@ -1091,10 +1095,15 @@ async function kubraCounties(env, src) {
       rows.push({ county: countyLabel(o.name, state || src.state), out: outNum(o.cust_a), served: outNum(o.cust_s), outages: outNum(o.n_out), etr: o.etr || null });
       return;
     }
+    if (typeof o.id === "string" && /\|county$/.test(o.id) && o.desc && o.desc.name) { // map layer: "WV|WEST VIRGINIA|FAYETTE|county"
+      const st = o.id.split("|")[0].toUpperCase();
+      rows.push({ county: countyLabel(o.desc.name, /^[A-Z]{2}$/.test(st) ? st : src.state), out: outNum(o.desc.cust_a), served: outNum(o.desc.cust_s), outages: outNum(o.desc.n_out), etr: o.desc.etr || null });
+      return;
+    }
     for (const v of Object.values(o)) if (v && typeof v === "object") walk(v, state);
   };
   walk(data && (data.file_data || data), src.state);
-  if (!rows.length) throw new Error("kubra county report had no counties");
+  if (!rows.length && !isLayer) throw new Error("kubra county report had no counties"); // a map layer is empty when nothing is out
   return rows.filter((r) => /, [A-Z]{2}$/.test(r.county));
 }
 

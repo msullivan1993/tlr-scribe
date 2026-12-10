@@ -15,6 +15,13 @@ let floydOut = 1277, bigSandyDown = false, kubraBroken = false, pushes = [], cfg
 const SC = "23dcd38e-2573-4e20-a463-959b11cae011", VIEW = "60f31606-5702-4a1e-a74c-08d866b7a6fa", DEP = "d9bd6335-81e2-4f29-9909-8056874f0143";
 globalThis.fetch = async (u, init = {}) => {
   const url = new URL(String(u));
+  if (url.host === "kubra.io" && url.pathname.includes("/fe-sc/")) { // FirstEnergy: no county report, a county map layer
+    if (url.pathname.endsWith("/currentState")) return Response.json({ stormcenterDeploymentId: "fe-dep", data: { interval_generation_data: "data/fe-1" } });
+    if (url.pathname.includes("/configuration/")) return Response.json({ config: { layers: { data: { interval_generation_data: [{ type: "THEMATIC", areaType: "county", source: ["public/thematic-8/thematic_areas.json"] }] } } } });
+  }
+  if (url.host === "kubra.io" && url.pathname === "/data/fe-1/public/thematic-8/thematic_areas.json") return Response.json({ file_data: [
+    { id: "WV|WEST VIRGINIA|FAYETTE|county", title: "FAYETTE", desc: { name: "FAYETTE", n_out: 2, cust_s: 9000, cust_a: { val: 120 }, etr: null } },
+    { id: "MD|MARYLAND|WASHINGTON|county", title: "WASHINGTON", desc: { name: "WASHINGTON", n_out: 1, cust_s: 54585, cust_a: { val: 19 } } }] });
   if (url.host === "kubra.io") {
     if (kubraBroken) return new Response("<html>", { status: 503 });
     if (url.pathname.endsWith("/currentState")) return Response.json({ stormcenterDeploymentId: DEP, data: { interval_generation_data: "data/abc-123" } });
@@ -37,8 +44,8 @@ globalThis.fetch = async (u, init = {}) => {
   return new Response("{}", { status: 404 });
 };
 const env = { DB, SEEN, MCP_SECRET: "s", PUSHOVER_TOKEN: "p", PUSHOVER_USER: "u", WEATHER: "off",
-  COVERAGE_COUNTIES: "Floyd County, KY; Pike County, KY; Johnson County, KY; Lawrence County, OH",
-  OUTAGE_MAPS: `Kentucky Power=kubra:${SC}/${VIEW}; Big Sandy RECC=touchstone:KY:https://outagemap.bigsandyrecc.com; Buckeye Rural=coop:OH:https://buckeyerec.outagemap.coop/` };
+  COVERAGE_COUNTIES: "Floyd County, KY; Pike County, KY; Johnson County, KY; Lawrence County, OH; Fayette County, WV",
+  OUTAGE_MAPS: `Kentucky Power=kubra:${SC}/${VIEW}; Big Sandy RECC=touchstone:KY:https://outagemap.bigsandyrecc.com; Buckeye Rural=coop:OH:https://buckeyerec.outagemap.coop/; Mon Power=kubra:fe-sc/fe-view` };
 const cron = async () => { kv.delete("out:at"); const p = []; W.scheduled({}, env, { waitUntil: (x) => p.push(x) }); await Promise.all(p); };
 const note = () => (sq.prepare("SELECT text FROM notes WHERE key = 'outages'").get() || {}).text || "";
 const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); return JSON.parse(j.result.content[0].text); };
@@ -46,7 +53,8 @@ const mcp = async (name, args) => { const r = await W.fetch(new Request("https:/
 await cron();
 let n = note();
 assert.match(n, /Floyd County, KY: 1,317 of 19,692 customers out \(6\.7%\) · Kentucky Power 1,277 \(3 outages, restore estimate \d{1,2}:30 [AP]M\) · Big Sandy RECC 40 · SIGNIFICANT since/, n);
-assert.doesNotMatch(n, /Rowan|Gallia/, "only covered counties");
+assert.doesNotMatch(n, /Rowan|Gallia|Washington/, "only covered counties");
+assert.match(n, /Fayette County, WV: 120 of 9,000 customers out \(1\.3%\) · Mon Power 120 \(2 outages\)/, n);
 assert.match(n, /Lawrence County, OH: 60 of 5,501 customers out \(1\.1%\) · Buckeye Rural 60\n/, n);
 assert.doesNotMatch(n, /Pike County/, "under 25 out is left off");
 assert.equal(pushes.length, 1, "one significant-outage notice");
