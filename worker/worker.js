@@ -138,8 +138,8 @@
  *   OUTAGE_MAPS         "Kentucky Power=kubra:<stormcenter id>/<view id>; Big Sandy RECC=touchstone:KY:https://outagemap.bigsandyrecc.com;
  *                       Buckeye Rural=coop:OH:buckeyerec"
  *                       Customers out per covered county (COVERAGE_COUNTIES) every OUTAGE_EVERY_MINUTES (5), as get_work
- *                       power_outages. OUTAGE_ALERT ("500 / 5"): customers / percent that make a county a significant
- *                       outage (notice + the bot looks into it). Empty = off. Errors skip that map quietly.
+ *                       power_outages. OUTAGE_JUMP_PERCENT (2): a rise of this share of a county's customers over its
+ *                       usual count marks it JUMP, for the bot to tie to a radio incident. Empty = off. Errors skip that map quietly.
  *   WX_POST             "off" (default), "draft" or "auto": the Worker posts official NWS alerts itself, cleaned up
  *                       (NWS ALERT POSTS). WX_POST_EVENTS: which (default Tornado/Severe Thunderstorm Watch and
  *                       Warning, Flash Flood and Flood Warning; never Special Weather Statements).
@@ -1015,9 +1015,9 @@ async function weatherCheck(env) {
 
 // ---------------------------------------------------------------------------
 // Power outages (OUTAGE_MAPS): reads utilities' public outage maps every OUTAGE_EVERY_MINUTES (default 5), keeps
-// customers out per covered county in an "outages" note (get_work returns it), and sends a notice when a county
-// becomes a SIGNIFICANT outage (OUTAGE_ALERT). Posts are never made from it: the bot uses the numbers in
-// power_outage drafts. Two map platforms are read:
+// customers out per covered county in an "outages" note (get_work returns it), marking a county JUMP when its count
+// rises suddenly over its own usual level (OUTAGE_JUMP_PERCENT of its customers). No notices and no posts come from
+// it: the bot uses the numbers to back up a radio incident (power_outage drafts, a crash that took out power). Two map platforms are read:
 //   kubra:<stormcenter id>/<view id>       Kubra Storm Center (AEP: Kentucky Power, Appalachian Power, AEP Ohio...)
 //   touchstone:<ST>:<https://map host>     Touchstone Web Outage Viewer (many co-ops); <ST> = the co-op's state
 //   coop:<ST>:<map id>                     outagemap.coop hosted maps (https://<map id>.outagemap.coop, data on cloud.coop)
@@ -1038,11 +1038,6 @@ function outageSources(env) {
     out.push({ name, type: m[1].toLowerCase(), state: (m[2] || "").toUpperCase(), rest: m[3].trim() });
   }
   return out;
-}
-
-function outageAlert(env) {
-  const m = /^\s*(\d+)\s*(?:\/\s*(\d+(?:\.\d+)?)\s*%?)?\s*$/.exec(String(env.OUTAGE_ALERT || "500 / 5"));
-  return { customers: m ? Number(m[1]) : 500, percent: m && m[2] ? Number(m[2]) : 5 };
 }
 
 async function outageJson(url) {
@@ -1166,44 +1161,44 @@ async function outageCheck(env) {
   }));
   if (!per.size && failed.length === sources.length) return; // nothing read: keep the last note
 
-  const { customers, percent } = outageAlert(env);
+  // JUMPS: each county's own baseline (its usual customers out, which follows a drop at once and a rise only slowly)
+  // against the current count. A jump of OUTAGE_JUMP_PERCENT of the county's customers (and at least 50 customers)
+  // is marked JUMP with when it started, so a run can tie it to an incident in that county (a transformer blowing,
+  // a crash into a pole). No notice and no post comes from a jump alone.
+  const jumpPct = Math.max(0.1, Number(env.OUTAGE_JUMP_PERCENT || 2));
+  const base = safeParse((await env.SEEN.get("out:base")) || "{}") || {};
+  const prev = safeParse((await env.SEEN.get("out:jump")) || "{}") || {};
+  const now = Date.now(), jumps = {}, ended = [];
   const pct = (c) => (c.served ? (100 * c.out) / c.served : 0);
-  const isSig = (c) => c.out >= customers || (pct(c) >= percent && c.out >= 100);
-  const prev = safeParse((await env.SEEN.get("out:sig")) || "{}") || {};
-  const sig = {}, started = [], ended = [];
-  const now = Date.now();
   for (const [county, c] of per) {
+    const b = base[county] == null ? c.out : Number(base[county]);
+    const rise = c.out - b;
+    const isJump = c.served > 0 && rise >= 50 && (100 * rise) / c.served >= jumpPct;
     const was = prev[county];
-    if (isSig(c)) { sig[county] = { since: was ? was.since : now, peak: Math.max(c.out, was ? was.peak : 0) }; if (!was) started.push(county); }
-    else if (was && c.out >= customers / 2) sig[county] = { since: was.since, peak: Math.max(c.out, was.peak) }; // half the threshold before it ends
-    else if (was && failed.length) sig[county] = was; // a map was not read: the count may be short, so it does not end yet
+    if (isJump || (was && rise >= Math.max(25, was.peak / 4))) jumps[county] = { since: was ? was.since : now, from: was ? was.from : Math.round(b), peak: Math.max(rise, was ? was.peak : 0) };
     else if (was) ended.push(county);
+    // While a county is in a jump its baseline holds; otherwise it drops at once and creeps up (about 5% of the gap a poll).
+    base[county] = jumps[county] ? jumps[county].from : c.out <= b ? c.out : Math.round(b + (c.out - b) * 0.05);
   }
-  for (const county of Object.keys(prev)) if (!per.has(county) && !failed.length) ended.push(county);
-  for (const county of Object.keys(prev)) if (!per.has(county) && failed.length) sig[county] = prev[county]; // its map was not read
+  for (const county of Object.keys(prev)) if (!per.has(county)) { if (failed.length) jumps[county] = prev[county]; else ended.push(county); }
 
   const fmt = (n) => Number(n).toLocaleString("en-US");
-  const lines = [...per.entries()].filter(([, c]) => c.out >= OUTAGE_MIN_SHOWN).sort((a, b) => b[1].out - a[1].out).map(([county, c]) => {
+  const lines = [...per.entries()].filter(([county, c]) => c.out >= OUTAGE_MIN_SHOWN || jumps[county]).sort((a, b) => b[1].out - a[1].out).map(([county, c]) => {
     const parts = c.parts.filter((p) => p.out > 0).sort((a, b) => b.out - a.out).map((p) => {
       const more = [p.outages ? `${p.outages} outage${p.outages === 1 ? "" : "s"}` : "", p.etr && formatLocalTime(p.etr) ? `restore estimate ${formatLocalTime(p.etr)}` : ""].filter(Boolean);
       return `${p.name} ${fmt(p.out)}${more.length ? ` (${more.join(", ")})` : ""}`;
     });
-    const s = sig[county];
-    return `${county}: ${fmt(c.out)} of ${fmt(c.served)} customers out (${pct(c).toFixed(1)}%)${parts.length ? " · " + parts.join(" · ") : ""}${s ? ` · SIGNIFICANT since ${formatLocalTime(new Date(s.since).toISOString())}, peak ${fmt(s.peak)}` : ""}`;
+    const jp = jumps[county];
+    return `${county}: ${fmt(c.out)} of ${fmt(c.served)} customers out (${pct(c).toFixed(1)}%)${parts.length ? " · " + parts.join(" · ") : ""}${jp ? ` · JUMP since ${formatLocalTime(new Date(jp.since).toISOString())}, from about ${fmt(jp.from)} usually out` : ""}`;
   });
   const t = new Date().toLocaleTimeString("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" });
-  const body = `${t}: Power outages in covered counties, from the utilities' outage maps (${sources.map((s) => s.name).join(", ")}; significant = ${fmt(customers)}+ customers or ${percent}%+ of a county):\n`
+  const body = `${t}: Power outages in covered counties, from the utilities' outage maps (${sources.map((s) => s.name).join(", ")}). JUMP = a sudden rise of ${jumpPct}%+ of that county's customers over its usual count; use it only to back up an incident heard on the radio:\n`
     + (lines.length ? lines.join("\n") + `\nAll other covered counties: under ${OUTAGE_MIN_SHOWN} customers out.` : `No covered county has ${OUTAGE_MIN_SHOWN} or more customers out.`)
-    + (ended.length ? `\nNo longer significant: ${ended.join("; ")}.` : "")
+    + (ended.length ? `\nJump over: ${ended.join("; ")}.` : "")
     + (failed.length ? `\nNot read this time: ${failed.join(", ")}.` : "");
   try { await noteSet(env, "outages", body); } catch (e) { console.warn("outages: D1 save failed; will retry", e && e.message); await env.SEEN.put("out:at", "0"); return; }
-  await env.SEEN.put("out:sig", JSON.stringify(sig));
-  if (!started.length) return;
-  const summary = started.map((county) => lines.find((l) => l.startsWith(county + ":")) || county).join("\n");
-  console.log("outages: significant -", started.join("; "));
-  if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, "⚡ Significant power outage", summary.slice(0, 900), 0);
-  const hook = env.DISCORD_WEBHOOK_LOG || env.DISCORD_WEBHOOK_URL;
-  if (hook) await sendDiscord(env, "⚡ Significant power outage", summary, 0xf5a623, hook);
+  await env.SEEN.put("out:jump", JSON.stringify(jumps));
+  await env.SEEN.put("out:base", JSON.stringify(base));
 }
 
 // ---------------------------------------------------------------------------
@@ -5036,8 +5031,8 @@ const SETTINGS = [
   stg("WX_POST_EVENTS", "Weather", "wxevents", "NWS alerts to post", "Tick the alert types to post, each as a draft or auto-post. Special Weather Statements are never posted.", { def: WX_POST_DEFAULT_EVENTS, catalog: WX_EVENT_CATALOG }),
   stg("WX_POST_MAX_PER_HOUR", "Weather", "int", "NWS alert posts per hour", "Past this, new alerts become drafts.", { def: "10", min: 1, max: 60, advanced: true }),
   stg("WX_POST_FOOTER", "Weather", "text", "Last line of NWS alert posts", "", { def: WX_FOOTER, advanced: true }),
-  stg("OUTAGE_MAPS", "Outages", "text", "Utility outage maps", "Name=kubra:<stormcenter id>/<view id>, Name=touchstone:<ST>:https://<map> or Name=coop:<ST>:<id>.outagemap.coop, separated by \";\". Customers out per county go to the bot (get_work power_outages). Empty = off."),
-  stg("OUTAGE_ALERT", "Outages", "text", "Significant outage", "Customers / percent of a county, e.g. 500 / 5: a notice, and the bot looks into it.", { def: "500 / 5", pattern: "^\\d+( / \\d+(\\.\\d+)?)?$" }),
+  stg("OUTAGE_MAPS", "Outages", "text", "Utility outage maps", "Name=kubra:<stormcenter id>/<view id>, Name=touchstone:<ST>:https://<map> or Name=coop:<ST>:<id>.outagemap.coop, separated by \";\". Customers out per county go to the bot (get_work power_outages), only to back up incidents heard on the radio. Empty = off."),
+  stg("OUTAGE_JUMP_PERCENT", "Outages", "text", "Outage jump", "Percent of a county's customers that, newly out over its usual count, marks a jump the bot can tie to an incident heard on the radio. Default 2.", { def: "2", pattern: "^\\d+(\\.\\d+)?$" }),
   stg("OUTAGE_EVERY_MINUTES", "Outages", "int", "Check every (minutes)", "Default 5.", { min: 2, max: 60, advanced: true }),
   stg("WX_USER_AGENT", "Weather", "text", "Contact for the weather service", "NWS asks for a contact (site or email) in each request.", { advanced: true }),
 

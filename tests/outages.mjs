@@ -50,36 +50,43 @@ const cron = async () => { kv.delete("out:at"); const p = []; W.scheduled({}, en
 const note = () => (sq.prepare("SELECT text FROM notes WHERE key = 'outages'").get() || {}).text || "";
 const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); return JSON.parse(j.result.content[0].text); };
 
-await cron();
+// First read sets each county's baseline: no jump yet, even at 1,317 out.
+floydOut = 0; await cron();
 let n = note();
-assert.match(n, /Floyd County, KY: 1,317 of 19,692 customers out \(6\.7%\) · Kentucky Power 1,277 \(3 outages, restore estimate \d{1,2}:30 [AP]M\) · Big Sandy RECC 40 · SIGNIFICANT since/, n);
-assert.doesNotMatch(n, /Rowan|Gallia|Washington/, "only covered counties");
-assert.match(n, /Fayette County, WV: 120 of 9,000 customers out \(1\.3%\) · Mon Power 120 \(2 outages\)/, n);
+assert.doesNotMatch(n, /JUMP since/, n);
+floydOut = 1277; await cron(); // a sudden rise of 1,277 of 19,692 (6.5%) over the usual 40
+n = note();
+assert.match(n, /Floyd County, KY: 1,317 of 19,692 customers out \(6\.7%\) · Kentucky Power 1,277 \(3 outages, restore estimate \d{1,2}:30 [AP]M\) · Big Sandy RECC 40 · JUMP since \d{1,2}:\d\d [AP]M, from about 40 usually out/, n);
 assert.match(n, /Lawrence County, OH: 60 of 5,501 customers out \(1\.1%\) · Buckeye Rural 60\n/, n);
+assert.doesNotMatch(n, /Lawrence County, OH[^\n]*JUMP/, "steady counts are not jumps");
+assert.match(n, /Fayette County, WV: 120 of 9,000 customers out \(1\.3%\) · Mon Power 120 \(2 outages\)/, n);
+assert.doesNotMatch(n, /Rowan|Gallia|Washington/, "only covered counties");
 assert.doesNotMatch(n, /Pike County/, "under 25 out is left off");
-assert.equal(pushes.length, 1, "one significant-outage notice");
-assert.match(new URLSearchParams(pushes[0]).get("message"), /Floyd County, KY/);
+assert.equal(pushes.length, 0, "no notices from outages");
 
-await cron(); // still significant: no second notice; the county report address is cached
-assert.equal(pushes.length, 1);
+await cron(); // still in the jump; the county report address is cached
+assert.match(note(), /Floyd[^\n]*JUMP since/);
 assert.equal(cfgReads, 1);
 
 const gw = await mcp("get_work", {});
 assert.match(gw.power_outages.text, /Floyd County, KY: 1,317/);
 
-bigSandyDown = true; await cron(); // one map failing: the rest still read, said so
+bigSandyDown = true; await cron(); // one map failing: the rest still read, said so; the jump holds
 n = note();
-assert.match(n, /Floyd County, KY: 1,277 of 14,166/);
+assert.match(n, /Floyd County, KY: 1,277 of 14,166[^\n]*JUMP/);
 assert.match(n, /Not read this time: Big Sandy RECC\./);
 bigSandyDown = false;
 
-kubraBroken = true; floydOut = 0; await cron(); // Kubra down: Big Sandy only; Floyd stays above half the threshold? no: 40 out
-kubraBroken = false; await cron();
+floydOut = 0; await cron(); // power back
 n = note();
-assert.match(n, /No covered county has 25 or more customers out\.|Floyd County, KY: 40/);
-assert.match(n, /No longer significant: Floyd County, KY\./, n);
-assert.equal(pushes.length, 1);
+assert.match(n, /Jump over: Floyd County, KY\./, n);
+await cron();
+assert.doesNotMatch(note(), /JUMP since/);
 
+// A slow rise (a storm building over hours) never becomes a jump: the baseline follows it.
+for (const v of [100, 200, 300, 400, 500, 600, 700, 800]) { floydOut = v; for (let k = 0; k < 6; k++) await cron(); }
+assert.match(note(), /Floyd County, KY: 840/);
+assert.doesNotMatch(note(), /JUMP since/, note());
 // Off when empty; a bad entry is skipped without throwing.
 const before = note();
 env.OUTAGE_MAPS = "Bogus=somethingelse:x"; await cron();
