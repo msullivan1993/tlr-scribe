@@ -81,3 +81,21 @@ await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => se
 const e9 = sq.prepare("SELECT error, reactions FROM post_stats WHERE post_id = 9").get();
 assert.match(e9.error, /no views\/reach: \{"data":\[\]\}/); assert.equal(e9.reactions, 50);
 console.log("empty insights reported");
+// Facebook refuses the "media view" names: the older impressions metrics are read in their place, and why is kept.
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad");
+globalThis.fetch = async (u, init) => { const s = String(u);
+  if (!s.includes("/insights")) return of2(u, init);
+  const m = new URL(s).searchParams.get("metric").split(",");
+  if (m.some((x) => /media_view/.test(x))) return new Response(JSON.stringify({ error: { code: 100, message: "(#100) The value must be a valid insights metric" } }), { status: 400 });
+  const val = { post_impressions: 1500, post_impressions_unique: 1100, post_clicks: 7 };
+  return new Response(JSON.stringify({ data: m.filter((n) => val[n] != null).map((name) => ({ name, period: "lifetime", values: [{ value: val[name] }] })) })); };
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+let f9 = sq.prepare("SELECT views, reach, clicks, error FROM post_stats WHERE post_id = 9").get();
+assert.equal(f9.views, 1500); assert.equal(f9.reach, 1100); assert.equal(f9.error, null);
+assert.match(JSON.parse(kv.get("ins:status")).skipped_metrics.join(" "), /post_media_view \(Facebook 400: \(#100\)/);
+// Next check goes straight to the fallback names.
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last");
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+f9 = sq.prepare("SELECT views, reach FROM post_stats WHERE post_id = 9").get();
+assert.equal(f9.reach, 1100);
+console.log("fallback metrics ok");

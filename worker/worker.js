@@ -4472,6 +4472,10 @@ function prayerType(title) {
 // A metric Facebook rejects is skipped for 7 days, so one retired name never blanks the rest.
 // ---------------------------------------------------------------------------
 const INSIGHT_METRICS = ["post_media_view", "post_total_media_view_unique", "post_clicks", "post_clicks_by_type", "content_monetization_earnings"];
+// When Facebook refuses a new metric name (some Pages and API versions still don't serve the "media view" metrics on
+// posts), the older name is read in its place and saved under the new one: views <- post_impressions, reach <-
+// post_impressions_unique (both still served through Graph API v25).
+const INSIGHT_FALLBACK = { post_media_view: "post_impressions", post_total_media_view_unique: "post_impressions_unique" };
 let statsSchemaReady = null;
 function insightsOn(env) { return fbReady(env) && !usePubler(env) && !!dbOf(env) && String(env.INSIGHTS || "on").trim().toLowerCase() !== "off"; }
 async function statsDb(env) {
@@ -4531,30 +4535,39 @@ function moneyOf(v) {
 async function insightsBad(env) {
   const m = safeParse((env.SEEN && (await env.SEEN.get("ins:bad"))) || "{}") || {};
   const now = Date.now();
-  for (const k of Object.keys(m)) if (now - m[k] > 7 * 86400000) delete m[k];
+  for (const k of Object.keys(m)) if (k !== "__why" && now - m[k] > 7 * 86400000) { delete m[k]; if (m.__why) delete m.__why[k]; }
   return m;
 }
 // Reads one post's metrics. A failed combined call is retried one metric at a time; a metric Facebook calls
 // invalid is remembered in KV (ins:bad) and skipped for 7 days.
 async function readInsights(env, fbId, bad, page = null) {
-  const want = INSIGHT_METRICS.filter((m) => !bad[m]);
+  const want = INSIGHT_METRICS.flatMap((m) => (!bad[m] ? [m] : INSIGHT_FALLBACK[m] && !bad[INSIGHT_FALLBACK[m]] ? [INSIGHT_FALLBACK[m]] : []));
   const out = {};
+  const why = (bad.__why = bad.__why || {});
   // The first raw answer is kept (not enumerable) so an empty answer can be shown instead of silently blank numbers.
-  const take = (d) => { if (!out.__raw) Object.defineProperty(out, "__raw", { value: JSON.stringify(d).slice(0, 300) }); for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) out[x.name] = v.value; } };
+  const take = (d) => { if (!out.__raw) Object.defineProperty(out, "__raw", { value: JSON.stringify(d).slice(0, 300) }); for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) { const k = Object.keys(INSIGHT_FALLBACK).find((n) => INSIGHT_FALLBACK[n] === x.name) || x.name; if (out[k] == null) out[k] = v.value; } } };
   if (!want.length) return out;
   const isBad = (e) => /metric/i.test(String(e.message || e)) && /#100|invalid|valid/i.test(String(e.message || e));
   try { take(await fbCall(env, `${fbId}/insights`, { metric: want.join(","), period: "lifetime" }, "GET", page)); return out; }
-  catch (e) { if (want.length === 1) { if (isBad(e)) { bad[want[0]] = Date.now(); return out; } throw e; } }
+  catch (e) { if (want.length === 1) { if (!isBad(e)) throw e; bad[want[0]] = Date.now(); why[want[0]] = String(e.message || e).slice(0, 160); } }
   // One at a time. A metric refused for another reason (say, earnings on a page outside Content Monetization) is
   // skipped too when others work; when every metric fails, the first error is the answer.
   const errs = {};
   for (const m of want) {
+    if (bad[m]) continue;
     try { take(await fbCall(env, `${fbId}/insights`, { metric: m, period: "lifetime" }, "GET", page)); }
-    catch (e) { if (isBad(e)) bad[m] = Date.now(); else errs[m] = e; }
+    catch (e) { if (isBad(e)) { bad[m] = Date.now(); why[m] = String(e.message || e).slice(0, 160); } else errs[m] = e; }
   }
   const failed = Object.keys(errs);
   if (failed.length && failed.length === want.filter((m) => !bad[m]).length) throw errs[failed[0]];
-  for (const m of failed) bad[m] = Date.now();
+  for (const m of failed) { bad[m] = Date.now(); why[m] = String(errs[m].message || errs[m]).slice(0, 160); }
+  // A new name refused just now: read its older name in the same check.
+  for (const m of Object.keys(INSIGHT_FALLBACK)) {
+    const f = INSIGHT_FALLBACK[m];
+    if (!bad[m] || bad[f] || want.includes(f) || out[m] != null) continue;
+    try { take(await fbCall(env, `${fbId}/insights`, { metric: f, period: "lifetime" }, "GET", page)); }
+    catch (e) { bad[f] = Date.now(); why[f] = String(e.message || e).slice(0, 160); }
+  }
   return out;
 }
 async function statsFetchPost(env, db, row, bad) {
@@ -4621,7 +4634,7 @@ async function insightsCheck(env, force) {
     if (res.insErr) insErr = res.insErr;
   }
   await env.SEEN.put("ins:bad", JSON.stringify(bad));
-  const st = { at: now, read: n, errors, error: lastErr || insErr || null, skipped_metrics: Object.keys(bad) };
+  const st = { at: now, read: n, errors, error: lastErr || insErr || null, skipped_metrics: Object.keys(bad).filter((k) => k !== "__why").map((k) => (bad.__why && bad.__why[k] ? `${k} (${bad.__why[k]})` : k)) };
   if (n || force) await env.SEEN.put("ins:status", JSON.stringify(st));
   return st;
 }
