@@ -31,12 +31,14 @@ globalThis.fetch = async (u, init = {}) => {
     if (url.pathname === "/data/boundaries.json") return Response.json([{ name: "Counties2", boundaries: [
       { name: "FLOYD", customersOutNow: 40, customersServed: 5526 }, { name: "JOHNSON", customersOutNow: 0, customersServed: 5278 }] }]);
   }
+  if (url.host === "outagemap-data.cloud.coop" && url.pathname === "/buckeyerec/Hosted_Outage_Map/summary.json") return Response.json({ totalServed: 18925, regionDataSets: [
+    { id: "Counties", description: "Counties", regions: [{ id: "Lawrence County", numberOut: 60, numberServed: 5501 }, { id: "Gallia County", numberOut: 300, numberServed: 5753 }] }] });
   if (url.host === "api.pushover.net") { pushes.push(String(init.body)); return Response.json({ status: 1 }); }
   return new Response("{}", { status: 404 });
 };
 const env = { DB, SEEN, MCP_SECRET: "s", PUSHOVER_TOKEN: "p", PUSHOVER_USER: "u", WEATHER: "off",
-  COVERAGE_COUNTIES: "Floyd County, KY; Pike County, KY; Johnson County, KY",
-  OUTAGE_MAPS: `Kentucky Power=kubra:${SC}/${VIEW}; Big Sandy RECC=touchstone:KY:https://outagemap.bigsandyrecc.com` };
+  COVERAGE_COUNTIES: "Floyd County, KY; Pike County, KY; Johnson County, KY; Lawrence County, OH",
+  OUTAGE_MAPS: `Kentucky Power=kubra:${SC}/${VIEW}; Big Sandy RECC=touchstone:KY:https://outagemap.bigsandyrecc.com; Buckeye Rural=coop:OH:https://buckeyerec.outagemap.coop/` };
 const cron = async () => { kv.delete("out:at"); const p = []; W.scheduled({}, env, { waitUntil: (x) => p.push(x) }); await Promise.all(p); };
 const note = () => (sq.prepare("SELECT text FROM notes WHERE key = 'outages'").get() || {}).text || "";
 const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); return JSON.parse(j.result.content[0].text); };
@@ -44,7 +46,8 @@ const mcp = async (name, args) => { const r = await W.fetch(new Request("https:/
 await cron();
 let n = note();
 assert.match(n, /Floyd County, KY: 1,317 of 19,692 customers out \(6\.7%\) · Kentucky Power 1,277 \(3 outages, restore estimate \d{1,2}:30 [AP]M\) · Big Sandy RECC 40 · SIGNIFICANT since/, n);
-assert.doesNotMatch(n, /Rowan/, "only covered counties");
+assert.doesNotMatch(n, /Rowan|Gallia/, "only covered counties");
+assert.match(n, /Lawrence County, OH: 60 of 5,501 customers out \(1\.1%\) · Buckeye Rural 60\n/, n);
 assert.doesNotMatch(n, /Pike County/, "under 25 out is left off");
 assert.equal(pushes.length, 1, "one significant-outage notice");
 assert.match(new URLSearchParams(pushes[0]).get("message"), /Floyd County, KY/);

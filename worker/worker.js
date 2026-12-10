@@ -135,7 +135,8 @@
  *                       Empty = no weather checks.
  *   WX_EVERY_MINUTES    Default 5 (2 while WX_POST is on). WX_USER_AGENT: contact string NWS asks for.
  *   --- Power outages (utility outage maps) ---
- *   OUTAGE_MAPS         "Kentucky Power=kubra:<stormcenter id>/<view id>; Big Sandy RECC=touchstone:KY:https://outagemap.bigsandyrecc.com"
+ *   OUTAGE_MAPS         "Kentucky Power=kubra:<stormcenter id>/<view id>; Big Sandy RECC=touchstone:KY:https://outagemap.bigsandyrecc.com;
+ *                       Buckeye Rural=coop:OH:buckeyerec"
  *                       Customers out per covered county (COVERAGE_COUNTIES) every OUTAGE_EVERY_MINUTES (5), as get_work
  *                       power_outages. OUTAGE_ALERT ("500 / 5"): customers / percent that make a county a significant
  *                       outage (notice + the bot looks into it). Empty = off. Errors skip that map quietly.
@@ -1017,6 +1018,7 @@ async function weatherCheck(env) {
 // power_outage drafts. Two map platforms are read:
 //   kubra:<stormcenter id>/<view id>       Kubra Storm Center (AEP: Kentucky Power, Appalachian Power, AEP Ohio...)
 //   touchstone:<ST>:<https://map host>     Touchstone Web Outage Viewer (many co-ops); <ST> = the co-op's state
+//   coop:<ST>:<map id>                     outagemap.coop hosted maps (https://<map id>.outagemap.coop, data on cloud.coop)
 // Each entry is "Name=type:..." and entries are separated by ";". These feeds are undocumented: any error is
 // logged and that map is skipped for the run, never thrown.
 const OUTAGE_MIN_SHOWN = 25; // counties with fewer customers out are left off the note
@@ -1029,7 +1031,7 @@ function outageSources(env) {
     const eq = s.indexOf("=");
     const name = eq > 0 ? s.slice(0, eq).trim() : s;
     const spec = eq > 0 ? s.slice(eq + 1).trim() : s;
-    const m = /^(kubra|touchstone):(?:([A-Za-z]{2}):)?(.+)$/i.exec(spec);
+    const m = /^(kubra|touchstone|coop):(?:([A-Za-z]{2}):)?(.+)$/i.exec(spec);
     if (!m) { console.warn("outages: OUTAGE_MAPS entry not understood:", s.slice(0, 80)); continue; }
     out.push({ name, type: m[1].toLowerCase(), state: (m[2] || "").toUpperCase(), rest: m[3].trim() });
   }
@@ -1111,6 +1113,20 @@ async function touchstoneCounties(env, src) {
   return rows;
 }
 
+// outagemap.coop hosted maps: summary.json lists customers out and served per region set (counties).
+async function coopCounties(env, src) {
+  const id = src.rest.replace(/^https?:\/\//i, "").replace(/\.outagemap\.coop.*$/i, "").replace(/\/.*$/, "");
+  if (!/^[\w-]+$/.test(id)) throw new Error("coop entry needs the map id (the part before .outagemap.coop)");
+  if (!src.state) throw new Error("coop entry needs a state: coop:OH:<map id>");
+  const sum = await outageJson(`https://outagemap-data.cloud.coop/${id}/Hosted_Outage_Map/summary.json`);
+  const sets = (sum && sum.regionDataSets) || [];
+  const set = sets.find((x) => /count/i.test(String((x && (x.id || x.description)) || ""))) || sets[0];
+  const rows = ((set && set.regions) || []).filter((r) => r && r.id).map((r) => ({
+    county: countyLabel(r.id, src.state), out: outNum(r.numberOut), served: outNum(r.numberServed), outages: null, etr: null }));
+  if (!rows.length) throw new Error("coop map had no counties");
+  return rows;
+}
+
 async function outageCheck(env) {
   if (!env.SEEN || !String(env.OUTAGE_MAPS || "").trim() || String(env.OUTAGES || "on").toLowerCase() === "off") return;
   const every = Math.max(2, Number(env.OUTAGE_EVERY_MINUTES || 5)) * 60000;
@@ -1124,7 +1140,7 @@ async function outageCheck(env) {
   const failed = [];
   await Promise.all(sources.map(async (src) => {
     try {
-      const rows = src.type === "kubra" ? await kubraCounties(env, src) : await touchstoneCounties(env, src);
+      const rows = src.type === "kubra" ? await kubraCounties(env, src) : src.type === "coop" ? await coopCounties(env, src) : await touchstoneCounties(env, src);
       for (const r of rows) {
         if (cover.size && !cover.has(r.county.toLowerCase())) continue;
         if (!per.has(r.county)) per.set(r.county, { out: 0, served: 0, parts: [] });
@@ -5009,7 +5025,7 @@ const SETTINGS = [
   stg("WX_POST_EVENTS", "Weather", "wxevents", "NWS alerts to post", "Tick the alert types to post, each as a draft or auto-post. Special Weather Statements are never posted.", { def: WX_POST_DEFAULT_EVENTS, catalog: WX_EVENT_CATALOG }),
   stg("WX_POST_MAX_PER_HOUR", "Weather", "int", "NWS alert posts per hour", "Past this, new alerts become drafts.", { def: "10", min: 1, max: 60, advanced: true }),
   stg("WX_POST_FOOTER", "Weather", "text", "Last line of NWS alert posts", "", { def: WX_FOOTER, advanced: true }),
-  stg("OUTAGE_MAPS", "Outages", "text", "Utility outage maps", "Name=kubra:<stormcenter id>/<view id> or Name=touchstone:<ST>:https://<map>, separated by \";\". Customers out per county go to the bot (get_work power_outages). Empty = off."),
+  stg("OUTAGE_MAPS", "Outages", "text", "Utility outage maps", "Name=kubra:<stormcenter id>/<view id>, Name=touchstone:<ST>:https://<map> or Name=coop:<ST>:<id>.outagemap.coop, separated by \";\". Customers out per county go to the bot (get_work power_outages). Empty = off."),
   stg("OUTAGE_ALERT", "Outages", "text", "Significant outage", "Customers / percent of a county, e.g. 500 / 5: a notice, and the bot looks into it.", { def: "500 / 5", pattern: "^\\d+( / \\d+(\\.\\d+)?)?$" }),
   stg("OUTAGE_EVERY_MINUTES", "Outages", "int", "Check every (minutes)", "Default 5.", { min: 2, max: 60, advanced: true }),
   stg("WX_USER_AGENT", "Weather", "text", "Contact for the weather service", "NWS asks for a contact (site or email) in each request.", { advanced: true }),
