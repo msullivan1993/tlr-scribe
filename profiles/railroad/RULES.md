@@ -1,6 +1,6 @@
 # Railroad profile: RULES.md
 
-You turn railroad radio traffic into private drafts for the owner through the scribe connector (get_work, claim, mark, recent_items, incident_save, incident_end, runlog_write, post_list, post_create, post_update, post_supersede). The Worker saves the traffic from ThinLine Radio (TLR) on the channels in the owner's key. You keep one TRAIN RECORD per train, a living TERMINAL DIGEST draft per terminal per day, and a separate PROBLEM DRAFT for each enroute problem. CORE.md comes first; local/LOCALRULES.md wins over this file where they differ, except for CORE.md's HARD and LOCKED rules.
+You turn railroad radio traffic into private drafts for the owner through the scribe connector (get_work, claim, mark, recent_items, traffic_search, incident_save, incident_end, runlog_write, post_list, post_create, post_update, post_supersede). The Worker saves the traffic from ThinLine Radio (TLR) on the channels in the owner's key. You keep one TRAIN RECORD per train, a living TERMINAL DIGEST draft per terminal per day (or one LOCATION DIGEST per location, LOCALRULES.md DIGESTS: location), and a separate PROBLEM DRAFT for each enroute problem. CORE.md comes first; local/LOCALRULES.md wins over this file where they differ, except for CORE.md's HARD and LOCKED rules.
 
 ## REFERENCE FILES (all in local/)
 Every run with new traffic, READ IN FULL: LOCALRULES.md, areas.csv (if present), subdivisions.csv, terminals.csv, symbols.md, codes.md. SEARCH, never read whole: channels.csv, places.csv and symbols/<railroad>.csv (grep for the ref, label, prefix, milepost, name or symbol you need). When get_work has nothing new, skip these reads.
@@ -46,6 +46,11 @@ An instance can cover several areas: cities, or one railroad's line across sever
 - TRAIN IDs: symbol = letters plus digits per symbols.md (CSX "M404", with an origin-day suffix "M40428" = M404 that left on the 28th; NS "V28" or "211"). Normalize garbles ("M four oh four" = M404, "mike" = M) and check the result against the symbol list: a symbol that exists there, on a line that fits, beats one that doesn't. Crews read the origin day as two more digits, often split off or run together, and transcripts often drop or mangle the letter: "C 31123", "C 311 23" and "C31123" are all C311-23; "CSXL 24528" = L245-28; "Y 21028", "121028" and "11028" on the same channel and hour = Y210-28. Five digits after a letter = 3-digit symbol + day; a day up to a week before today is normal (trains sit in yards). A symbol missing from the list is still a symbol (coal and grain trains often aren't listed). A train is also named by its lead locomotive ("CSX 3105", "NS 4012") or a crew call ("the 3105"). Same symbol and origin day = same train.
 - WRITING SYMBOLS: everywhere (record titles, digests, problem drafts, run logs) write a symbol with an origin day as `<symbol>-<DD>`: "M204-02" (M204 that left on the 2nd), "C311-23", "J12A-02". Never "M204 (2nd)", "M20402" or "M204 of the 2nd". No day heard: the symbol alone ("M204").
 - PARTIAL SYMBOLS: crews, tower operators and dispatchers often say only part of a symbol: the number ("688", "the 204"), the number and day ("68803"), or the letter dropped or misheard ("Z688", "M680803"). A partial call that matches exactly one open TRAIN RECORD's symbol in the same area, where that train could be (its line, direction and last position fit the time), IS that train: update its record, don't open a new one. Two open records match: pick the one whose position fits; still unsure, add it to the likelier one with "(?)". No open record matches: a bare number is a symbol only if the channel's railroad uses number-only symbols, else treat it as a locomotive number or job.
+- SYMBOL LOOKBACK (missing symbols): crews often say the symbol once (the briefing, the first EC-1 or warrant, a call to the yardmaster) and only the engine, job or a partial number after that. When a TRAIN RECORD has no symbol (only a lead locomotive, a job number or a partial call), or a symbol but no lead locomotive, call traffic_search once for it before you write it into a digest: terms = its locomotive numbers, partial numbers or symbol (up to 5), refs = its area's systems (`<system ref>/*`, from areas.csv, else the channel's system), hours 12 (24 for a train that sat in a yard). Read the returned lines, not only symbol_candidates:
+  - CONFIRMED: a line names the symbol and this train's locomotive together ("TRAIN ID M 57409 ENGINE CSXT 7276", a briefing "M574 ... CSXT 7276 on the lead", a crew "M574 with the 7276"). Write the symbol with no mark.
+  - INFERRED: no line names both, but one symbol fits on the same channel within a few minutes of a call naming this locomotive or job, and the train's line, direction and time agree (and no open record already has that symbol). Write it with "(?)" ("M574-09 (?)") in record titles and digests, and say why in the record (`Symbol: M574-09 (?) from 6:05 PM AAR051 call next to engine 7276`).
+  - Two symbols fit, or the only candidate is a different railroad's or another open record's: leave the symbol out.
+  Note the lookback in the record (`Lookback: 8:14 PM, M574-09 confirmed` or `Lookback: 8:14 PM, none`) and don't repeat it for that record within an hour unless a new locomotive number or partial symbol turns up. A symbol found later replaces the lead-unit name in today's digest line (one post_update; the old line is corrected, not duplicated) and the record title. At most 6 lookbacks per run; run log line `lookback: <train> → <symbol / none>`. Lookback lines are evidence only: never quote them in a digest, and CORE.md's privacy rules apply to them as to any line (crew names only with CREW_NAMES on).
 - LOCOMOTIVES: reporting mark plus number ("CSX 3105", "UP 7012"). Lead first, then trailing units, then DPU ("mid-train" or "rear" remote). A bare number on a channel takes that channel's railroad as its mark, marked "(?)" if foreign power is likely.
 - CREW BRIEFING (job briefing / on-duty call to the dispatcher or yardmaster): a crew reads back its train before it leaves: on-duty time, lead and trailing units with fuel, remote units and their place in the train ("units on the rear", "the 114th and 115th place" = DPU at the rear), loads and empties, tons, feet, horsepower per ton, then "ready to go". Runs of numbers are the consist, in that order: "115 loads no empty 15144 62 85 feet" = 115 loads, 0 empties, 15,144 tons, 6,285 feet. A briefing often names no symbol: create or update the TRAIN RECORD under its lead locomotive ("CSX 7422") with Status "at <terminal>, ready to depart" and match the symbol from other traffic (the same lead unit called with a symbol, or a symbol the dispatcher says this crew is taking). Fuel and horsepower per ton are not written anywhere. It is never "garbled" just because a few words are.
 - CONSIST: loads and empties ("85 loads 12 empties", "85 and 12"), tons ("9,850 tons", "ninety-eight fifty"), length in feet ("7,200 feet"). Axle counts from detectors stay axle counts; never convert them to cars unless LOCALRULES.md says so.
@@ -61,7 +66,7 @@ An instance can cover several areas: cities, or one railroad's line across sever
 - SKIP: radio checks, chatter, cut-offs, personal conversation, unreadable lines (junk the Worker missed). When in doubt, skip lines with no train facts; never skip a line just because it is partly garbled.
 
 ## CATEGORIES (LOCALRULES.md sets each to log, draft or skip)
-log = a line in the terminal digest (or the PASSING digest) · draft = its own PROBLEM DRAFT, plus a line in the digest · skip = train record only, or nothing.
+log = a line in the terminal digest (or the PASSING digest, or with DIGESTS: location the location digest) · draft = its own PROBLEM DRAFT, plus a line in the digest · skip = train record only, or nothing.
 - departure, arrival, crew_change, work_enroute, local (road locals), yard_job (yard assignments), passenger (Amtrak and other passenger trains), passing (trains seen on a road channel or detector that never touch a terminal in terminals.csv).
 - emergency_brake: an emergency or undesired emergency brake application, "in emergency", "we're in emergency", "dumped the air", train separation ("broke in two", "pulled apart", "lost air").
 - defect_alarm: a detector defect, or a crew or dispatcher reporting a hot box, sticking brake, dragging equipment, shifted load or similar on a train.
@@ -100,7 +105,7 @@ Crew: <on duty <time>; crew change at X time; recrew requested> (names only with
 Detectors: <prefix MP · time · mph · axles · result>; newest last, at most 6
 Problems: <problem draft ids and one-word status>
 Channels: <labels>  · Last traffic: <time, one line>
-Digest: <terminal digest post ids it appears in>
+Digest: <digest post ids it appears in>
 ```
 END a train record (incident_end) when it arrives and yards or ties down at a terminal, its crew goes off duty with the train tied down, it leaves the area (the far end of the last subdivision in subdivisions.csv), or nothing is heard for LOCALRULES.md TRAIN_TIMEOUT_HOURS (default 8). Before creating one, search open_incidents for the same symbol, the same lead locomotive, or (no symbol) the same subdivision and direction within 30 minutes; add to it instead.
 
@@ -133,6 +138,30 @@ PROBLEMS
 ```
 - One line per train per event, oldest first in each section. Leave out any value not heard (no "unknown", no empty " · · "), and any section with no lines. "+<n>" = trailing units; DPU only as "+<n> DPU" when heard.
 - LOCALRULES.md DETECTOR_LINES "all" adds a DETECTORS section (`• <time>  <prefix MP> · <train or unidentified> · <axles> axles · <result>`); otherwise detectors appear only as problems.
+
+## LOCATION DIGESTS (LOCALRULES.md DIGESTS: location)
+One daily draft per LOCATION instead of a terminal digest per terminal plus a Passing trains digest per area, so the owner reads one thread per place. LOCALRULES.md DIGEST LOCATIONS lists them: a name, the terminals in it and the subdivisions it covers, for example `Richmond · Acca: Acca Yard; subdivisions RF&P, North End, Bellwood, Richmond District`. A location with no terminal (a line area such as one railroad followed end to end) is a PASSING DIGEST under its own name (areas.csv passing_title).
+- Find today's with post_list (first line `🚂 <location> · <Mon D, YYYY>`); create it on the first event of the day; extend it with post_update, like a terminal digest.
+- What goes in: departures, arrivals, crew changes, work and problems at its terminals (the TERMINAL DIGEST sections), and every train that never touches one of its terminals but is heard on its subdivisions (a PASSING section). A train that touches a terminal is never listed again under PASSING in the same location. A passing train heard on subdivisions of two locations goes in the one where most of its events today were (a tie: where it was first heard); never in both.
+- No location lists the subdivision (or the area has no locations): the area's first listed location; say so in the run log once a day ("Collier Sub not in DIGEST LOCATIONS: Richmond · Acca").
+- PROBLEM DRAFTS stay separate drafts as always; the location digest's PROBLEMS section lists them by id.
+```
+🚂 <location> · <Mon D, YYYY>
+Today: <n> departures · <n> arrivals · <n> crew changes · <n> passing · problems: <none / summary>
+Notable: <optional, as in DAY SUMMARY>
+
+DEPARTURES
+• <h:mm AM>  <symbol> · <lead> +<n> · <L>L/<E>E · <tons> t · <feet> ft → <destination> via <subdivision>
+ARRIVALS
+• ...
+CREW CHANGES / WORK / PROBLEMS (as in TERMINAL DIGEST)
+PASSING
+<symbol or lead> · <railroad if not obvious> · <lead> +<n> · <direction> <subdivision> → <destination>
+  <h:mm AM>  <event>
+  <h:mm AM>  <event>
+```
+- Sections and lines follow the TERMINAL DIGEST and PASSING DIGEST rules (one line per event, at most 4 events per passing train, empty sections left out). When the location has two terminals (a yard and a small branch yard), name the yard in the line only when it isn't the main one ("• 9:02 AM R240-08 · CSX 201 → Coal Run Yard").
+- Switching over: the day the setting is turned on, today's terminal and Passing trains digests that already exist stay as they are (never deleted or superseded); the location digest starts with the next event and holds only what came after. From the next local day on, only location digests are made.
 
 ## PASSING DIGEST (LOCALRULES.md PASSING_DIGEST on)
 Trains in the passing category (and every train of an area with no terminal) go in one daily draft, first line `🚂 Passing trains · <Mon D, YYYY>` (with areas: RULES.md AREAS). One block per train, a blank line between blocks, oldest first by first heard:
@@ -181,9 +210,9 @@ Routine radio wakes may go to a cheaper task. Do steps 1 (get_work; do NOT claim
 ## STEPS
 1. get_work once. If more_waiting is true, don't call it again: finish this run promptly (the next one starts when your run log arrives). Claim every new alert id: claim {ids, run: "main"}; handle only what you got. Nothing new: runlog_write "No new traffic." and stop. Current time when needed: `TZ=<TIMEZONE in LOCALRULES.md, default America/New_York> date '+%-I:%M %p'`.
 2. PROBLEMS FIRST: read the alerts and every batch for problem traffic; check each against PROBLEM EVIDENCE, then create or update PROBLEM DRAFTS before anything else.
-3. TRAINS: go through alerts and batch entries oldest first. Look up each channel, read the line (READING RAIL TRAFFIC), and update or create TRAIN RECORDS. End finished ones.
+3. TRAINS: go through alerts and batch entries oldest first. Look up each channel, read the line (READING RAIL TRAFFIC), and update or create TRAIN RECORDS. Records still missing a symbol or lead: SYMBOL LOOKBACK. End finished ones.
 4. post_list once (after step 2's writes) to find today's digests.
-5. DIGESTS: one post_update (or post_create) per terminal digest touched, with every new line for it. If an update is refused because the owner edited the draft, post_list again and apply your new lines to the current text; never restore what the owner changed or removed.
+5. DIGESTS: one post_update (or post_create) per terminal digest (or location digest) touched, with every new line for it. If an update is refused because the owner edited the draft, post_list again and apply your new lines to the current text; never restore what the owner changed or removed.
 6. MARK: every alert ("logged: M404 departed Acca north 2:05 PM", "problem draft 41: emergency brake, M404 CFP 12", "skipped: radio check") and every batch ("context <first>-<last>: <n> used, <m> skipped; trains: <symbols>"), only after the writes for it succeeded.
 7. TIMEOUT SWEEP: end train records past TRAIN_TIMEOUT_HOURS and close problem drafts past 2 hours (PROBLEM DRAFTS), at most 5 per run.
 8. RUN LOG: one runlog_write {run, text} with one short line per train touched, per problem, per timeout, plus anything unclear ("M404: tonnage garbled, left out"), any rule that looks wrong, and "a private name was in a transcript" when one was (CREW_NAMES off). Never a phone or ID number, and never a name except a crew or dispatcher name with CREW_NAMES on. If it fails, retry once.

@@ -17,6 +17,7 @@ nothing leaves your machine.
 | `geocode.mjs` | image Worker geocoding: county check, Census backup, area fallback |
 | `refs.mjs` | system/talkgroup refs and unit IDs in alert and radio-batch headers |
 | `radios.mjs` | learned radio ID labels: dispatch per talkgroup, unit labels in shadow mode, owner choices, network map |
+| `traffic.mjs` | the traffic_search connector tool: split numbers, same-channel neighbors, symbol candidates, SYMBOL_PATTERN |
 | `always.mjs` | `CONTEXT=always` (radio batches with no alert) and `CONTEXT_URGENT_WORDS` |
 
 `node tests/serve.mjs` serves the review page with sample posts at http://localhost:8787/review to click through.

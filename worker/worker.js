@@ -209,6 +209,8 @@
  *   INSIGHTS_EVERY_MINUTES (15), INSIGHTS_BATCH (8), INSIGHTS_DAYS (7)  How often due posts are read, how many per
  *                       check, and the age of a post's last read (every 3 h for 48 h, then daily until then).
  *   D1_KEEP_DAYS        Days to keep alerts and batches. Default 3. CLEANUP_MINUTE: minute of the hour it runs (30).
+ *   SYMBOL_PATTERN      Regex for train symbols the traffic_search connector tool lists besides the built-in letter +
+ *                       3 digits + origin day ("M57409"), matched on joined-up text, e.g. "\\b(J1[0-9]A|JXTR|C3[0-9]A)\\b".
  *   PROMO               Promo line(s) for the alert text, separated by "||". Default off.
  *   HASHTAGS            Hashtags appended to the stored alert text. Default none.
  *   PRIVACY_NAME, PRIVACY_EMAIL  Name and contact shown on the /privacy page (Meta app requirement).
@@ -2528,6 +2530,11 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", properties: { minutes: { type: "integer" }, kind: { type: "string", enum: ["alert", "context"] }, ending_minutes_ago: { type: "integer" }, contains: { type: "string" } } },
   },
   {
+    name: "traffic_search",
+    description: "Read-only. Search the radio traffic this Worker saved (alerts and batches, up to D1_KEEP_DAYS) for a locomotive number, symbol, job or crew call, to fill in what a transcript left out (a train's symbol, its lead unit). Numbers match even when the transcript split them (\"72 76\" = 7276). Returns each matching line plus the lines around it on the same channel (within around_minutes), oldest first, and symbol_candidates: train symbols those lines name (letter + 3 digits + optional origin day, or SYMBOL_PATTERN), counted. refs narrows to system/talkgroup refs (\"21111/51\") or whole systems (\"21111/*\"): use the train's area.",
+    inputSchema: { type: "object", required: ["terms"], properties: { terms: { type: "array", items: { type: "string" }, description: "1-5 things to find: \"7276\", \"CSX 7276\", \"M574\", \"JXTR\"" }, hours: { type: "integer", description: "How far back (default 12, at most 72)" }, refs: { type: "array", items: { type: "string" } }, around_minutes: { type: "integer", description: "Neighbor lines on the same channel within this many minutes (default 3, 0 = matches only, at most 15)" } } },
+  },
+  {
     name: "incident_save",
     description: "Create or update an incident's tracking record (stations, units, channels). Give id to update; leave it out to create. title is the post's first line; track is the full tracking text (stations, units, channels, last traffic). Returns the id.",
     inputSchema: { type: "object", required: ["title", "track"], properties: { id: { type: "integer" }, title: { type: "string" }, post_ref: { type: "string" }, track: { type: "string" } } },
@@ -2558,6 +2565,134 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } },
   },
 ];
+
+// TRAFFIC SEARCH (connector tool traffic_search): look back through saved alerts and radio batches for a
+// locomotive, symbol or job, so a run can fill in a train's symbol from an earlier call. Read-only.
+const TS_MONTHS = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+// Transcripts split numbers and symbols ("M 574 09", "CSXT 72 76"): join a lone letter to the digits after
+// it, digits to digits and a lone letter between digits ("J 12 A 09" = J12A09), so "7276" and "M57409" can be
+// found in either form.
+function tsSquash(t) {
+  return String(t || "").toUpperCase().replace(/[^A-Z0-9 ]+/g, " ").replace(/\s+/g, " ")
+    .replace(/(\d) ([A-Z]) (?=\d)/g, "$1$2").replace(/\b([A-Z]) (?=\d)/g, "$1").replace(/(\d) (?=\d)/g, "$1").trim();
+}
+// "Dec 9, 8:16 PM" (local) to minutes on one scale; the year comes from when the item was saved.
+function tsMinutes(when, savedAt) {
+  const m = String(when || "").match(/([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2}):(\d{2})\s*(AM|PM)/);
+  if (!m || TS_MONTHS[m[1]] == null) return null;
+  const saved = new Date(Number(savedAt) || Date.now());
+  let year = saved.getUTCFullYear();
+  if (TS_MONTHS[m[1]] > saved.getUTCMonth() + 1) year--; // a December line saved in January
+  const h = (Number(m[3]) % 12) + (m[5] === "PM" ? 12 : 0);
+  return Math.round(Date.UTC(year, TS_MONTHS[m[1]], Number(m[2]), h, Number(m[4])) / 60000);
+}
+// One saved item's radio lines: { when, channel, ref, text }.
+function tsLines(kind, body) {
+  const out = [];
+  body = String(body || "");
+  if (kind === "context") {
+    for (const blk of body.split("\n\n")) {
+      const m = blk.replace(/^📝 /, "").match(/^🎙️ (.*?)(?: \[(\d+|\?)\/(\d+|\?)\])? · 🕒 ([^·\n]*?)(?: · 🆔 ([^\n]*))?\n📻 "([\s\S]*)"$/);
+      if (m) out.push({ when: m[4].trim(), channel: m[1].trim(), ref: m[2] && m[3] ? `${m[2]}/${m[3]}` : "", text: m[6] });
+    }
+  } else {
+    const lines = body.split("\n");
+    const head = lines[0] || "";
+    const refs = head.match(/\[(\d+|\?)\/(\d+|\?)\]\s*$/);
+    const tx = (lines.find((l) => l.startsWith("📻 ")) || "").replace(/^📻 "?|"$/g, "");
+    if (tx) out.push({ when: ((lines.find((l) => l.startsWith("🕒 ")) || "").slice(2)).trim(), channel: head.replace(/^\S+\s+/, "").replace(/\s*\[[^\]]*\]\s*$/, ""), ref: refs ? `${refs[1]}/${refs[2]}` : "", text: tx });
+  }
+  return out;
+}
+function tsRefOk(ref, wanted) {
+  if (!wanted.length) return true;
+  const [s, t] = String(ref || "").split("/");
+  return wanted.some((w) => w === `${s}/${t}` || w === `${s}/*`);
+}
+// Symbols named in a line. Default: a letter, three digits and an optional two-digit origin day (CSX, NS
+// manifest style: "M57409" = M574-09). SYMBOL_PATTERN (a regular expression, matched on the joined-up
+// text) adds others, such as a short line's "J12A".
+function tsSymbols(sq, env) {
+  const found = [];
+  for (const m of sq.matchAll(/\b([A-Z])(\d{3})(\d{2})?\b/g)) {
+    const day = m[3] ? Number(m[3]) : null;
+    if (day != null && (day < 1 || day > 31)) continue;
+    found.push(m[1] + m[2] + (m[3] ? "-" + m[3] : ""));
+  }
+  const extra = String(env.SYMBOL_PATTERN || "").trim();
+  if (extra) {
+    try { for (const m of sq.matchAll(new RegExp(extra, "g"))) if (m[0]) found.push(m[0].replace(/\s+/g, "")); } catch { /* a bad pattern is ignored */ }
+  }
+  return found;
+}
+async function trafficSearch(db, a, env, now) {
+  const terms = (Array.isArray(a.terms) ? a.terms : [a.terms]).map((t) => tsSquash(t)).filter((t) => t.length >= 2).slice(0, 5);
+  if (!terms.length) throw new Error("terms: give 1-5 things to look for (a locomotive number, symbol or job)");
+  const keepH = Number(env.D1_KEEP_DAYS || 3) * 24;
+  const hours = Math.min(Math.max(Number(a.hours) || 12, 1), 72, keepH);
+  const around = Math.min(Math.max(a.around_minutes == null ? 3 : Number(a.around_minutes) || 0, 0), 15);
+  const wanted = (Array.isArray(a.refs) ? a.refs : a.refs ? [a.refs] : []).map((r) => String(r).trim()).filter((r) => /^\d+\/(\d+|\*)$/.test(r));
+  // A term's core: its digits when it has 3 or more (a locomotive number or symbol number), else the term.
+  // Matched on the joined-up text and on the text as heard, so "7276" finds "CSXT 7276" and "72 76" but not "17276".
+  const res = terms.map((t) => {
+    const esc = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, " ?");
+    const digits = (t.match(/\d+/g) || []).join("");
+    const parts = [/^\d+$/.test(t) ? `(?<![0-9])${t}(?![0-9])` : `(?<![A-Z0-9])${esc}(?![0-9])`];
+    if (digits.length >= 3 && digits !== t) parts.push(`(?<![0-9])${digits}(?![0-9])`);
+    return { term: t, re: new RegExp(parts.join("|")) };
+  });
+  const rows = await db.prepare("SELECT id, kind, created_at, body FROM items WHERE created_at >= ?1 ORDER BY id DESC LIMIT 1500").bind(now - hours * 3600000).all();
+  const seen = new Set(), all = [];
+  for (const r of (rows.results || []).reverse()) {
+    for (const l of tsLines(r.kind, r.body)) {
+      if (!tsRefOk(l.ref, wanted)) continue;
+      const key = `${l.ref}|${l.when}|${l.text}`;
+      if (seen.has(key)) continue; // overlapping batches and corrected copies repeat a call
+      seen.add(key);
+      l.min = tsMinutes(l.when, r.created_at);
+      l.sq = tsSquash(l.text);
+      l.up = String(l.text).toUpperCase().replace(/[^A-Z0-9 ]+/g, " ");
+      all.push(l);
+    }
+  }
+  all.sort((x, y) => (x.min ?? 0) - (y.min ?? 0));
+  const keep = new Map();
+  let hits = 0;
+  for (let i = 0; i < all.length; i++) {
+    const hit = res.filter((r) => r.re.test(all[i].sq) || r.re.test(all[i].up)).map((r) => r.term);
+    if (!hit.length) continue;
+    hits++;
+    keep.set(i, hit);
+    if (!around || all[i].min == null) continue;
+    for (let j = i - 1; j >= 0 && all[j].min != null && all[i].min - all[j].min <= around; j--) if (all[j].ref === all[i].ref && !keep.has(j)) keep.set(j, null);
+    for (let j = i + 1; j < all.length && all[j].min != null && all[j].min - all[i].min <= around; j++) if (all[j].ref === all[i].ref && !keep.has(j)) keep.set(j, null);
+  }
+  const idx = [...keep.keys()].sort((x, y) => x - y);
+  const cap = 80, shown = idx.length > cap ? idx.slice(-cap) : idx; // the newest when there are too many
+  const sym = new Map();
+  for (const i of idx) {
+    for (const s of tsSymbols(all[i].sq, env)) {
+      const e = sym.get(s) || { symbol: s, count: 0, in_matching_lines: 0, first: all[i].when, last: all[i].when, channels: new Set() };
+      e.count++;
+      if (keep.get(i)) e.in_matching_lines++;
+      e.last = all[i].when;
+      e.channels.add(all[i].channel);
+      sym.set(s, e);
+    }
+  }
+  const lines = shown.map((i) => {
+    const l = all[i], t = l.text.length > 400 ? l.text.slice(0, 399) + "…" : l.text;
+    return keep.get(i) ? { when: l.when, channel: l.channel, ref: l.ref, text: t, match: keep.get(i) } : { when: l.when, channel: l.channel, ref: l.ref, text: t };
+  });
+  return {
+    searched: { hours, terms, refs: wanted, lines: all.length, matching: hits },
+    lines,
+    ...(idx.length > cap ? { cut: `showing the newest ${cap} of ${idx.length} lines; narrow refs or hours` } : {}),
+    symbol_candidates: [...sym.values()].sort((x, y) => y.in_matching_lines - x.in_matching_lines || y.count - x.count).slice(0, 15)
+      .map((e) => ({ symbol: e.symbol, count: e.count, in_matching_lines: e.in_matching_lines, first: e.first, last: e.last, channels: [...e.channels].slice(0, 4) })),
+    note: "Candidates are only names heard near the match: a symbol is the train's when a line ties it to the same locomotive or job (a briefing, an EC-1 or warrant readback \"TRAIN ID ... ENGINE ...\", a crew naming both). Mark an inferred symbol (?) in drafts.",
+  };
+}
 
 async function handleMcp(request, url, env) {
   if (!env.MCP_SECRET) return text("MCP_SECRET is not set", 404);
@@ -2936,6 +3071,7 @@ async function mcpTool(name, a, env) {
     const rows = await db.prepare(`SELECT id, kind, created_at, done_at, outcome, body FROM items WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 60`).bind(...args).all();
     return { items: (rows.results || []).map((r) => withHints({ id: r.id, kind: r.kind, saved: localTime(r.created_at), outcome: r.outcome, text: r.kind === "alert" ? r.body : r.body.slice(0, 3000) }, r.body)) };
   }
+  if (name === "traffic_search") return trafficSearch(db, a, env, now);
   if (name === "incident_save") {
     const title = String(a.title || "").trim().slice(0, 300);
     const track = String(a.track || "").slice(0, 4000);
@@ -4768,6 +4904,7 @@ const SETTINGS = [
   stg("CONTEXT_FOLLOW_MINUTES", "Context", "int", "Follow addresses after an alert (minutes)", "", { def: "20", min: 0, max: 120, advanced: true }),
   stg("CONTEXT_URGENT", "Context", "enum", "Urgent traffic wakes sooner", "", { def: "on", options: ONOFF, advanced: true }),
   stg("CONTEXT_URGENT_WORDS", "Context", "regex", "Urgent traffic words (regex)", "", { advanced: true }),
+  stg("SYMBOL_PATTERN", "Context", "regex", "Extra train symbol pattern (regex)", "traffic_search lists these as symbol candidates besides letter + 3 digits + day.", { advanced: true }),
   stg("HOT_MINUTES", "Context", "int", "Faster timings after a change (minutes)", "", { def: "60", min: 0, max: 600, advanced: true }),
   stg("CONTEXT_EVERY_MINUTES_HOT", "Context", "int", "Batch every, while hot (minutes)", "", { def: "2", min: 1, max: 60, advanced: true }),
   stg("CONTEXT_FIRE_EVERY_MINUTES_HOT", "Context", "int", "Wake every, while hot (minutes)", "", { def: "3", min: 1, max: 60, advanced: true }),
