@@ -151,7 +151,7 @@ def load(slug):
         path = Path("roads") / f"{slug}.txt"
     if not path.exists():
         sys.exit(f"no road file {path}")
-    roads, routes, cross = [], set(), {}
+    roads, routes, cross, route_of = [], set(), {}, {}
     section = None
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
@@ -165,12 +165,18 @@ def load(slug):
                 roads.append((line.strip(), core, suf))
         elif section == "ROUTE NUMBERS":
             routes.add(line.strip().upper())
+        elif section == "ROUTE NAMES" and " = " in line:
+            # "KY 207 = Bellefonte Road; Greenbo Boulevard": names of one route; its pieces join end to end
+            route, names = line.split(" = ", 1)
+            for n in names.split(";"):
+                if n.strip():
+                    route_of.setdefault(n.strip().upper(), set()).add(route.strip())
         elif section == "INTERSECTIONS" and " & " in line and " = " in line:
             pair = line.split(" = ")[0]
             a, b = (x.strip().upper() for x in pair.split(" & ", 1))
             cross.setdefault(a, set()).add(b)
             cross.setdefault(b, set()).add(a)
-    return roads, routes, cross
+    return roads, routes, cross, route_of
 
 
 # --- transcript ----------------------------------------------------------------------------------
@@ -214,15 +220,50 @@ def phrases(text):
     return out
 
 
+def _meets(name, crossing, cross, route_of):
+    """Cross roads this road really meets: an INTERSECTIONS line, or both are names of one route."""
+    u = name.upper()
+    out = []
+    for c in sorted(crossing):
+        if c == u:
+            continue
+        if c in cross.get(u, set()):
+            out.append(c.title() if not re.match(r"^(KY|US|SR|WV|I) ", c) else c)
+        else:
+            shared = route_of.get(u, set()) & route_of.get(c, set())
+            if shared:
+                out.append(f"{c.title()} (same route {sorted(shared)[0]})")
+    return out
+
+
+def _score(heard, suf, crossing, has_cross_word, roads, cross, route_of):
+    scored = []
+    for name, core, csuf in roads:
+        sc = similarity(heard, core)
+        if sc < 0.55:
+            continue
+        why = []
+        if suf and csuf and suf == csuf:
+            sc += 0.04
+        elif suf and csuf and suf != csuf:
+            sc -= 0.03
+        meets = _meets(name, crossing, cross, route_of)
+        if meets and has_cross_word:
+            sc += 0.15
+            why.append("meets " + ", ".join(meets))
+        scored.append((sc, name, why))  # uncapped, so the suffix bonus still separates Road from Street
+    scored.sort(reverse=True)
+    return scored
+
+
 def match(slug, text, top=3):
     st_prefix = {"ky": "KY", "oh": "SR", "wv": "WV"}.get(slug.rsplit("-", 1)[-1], "KY")
-    roads, routes, cross = load(slug)
+    roads, routes, cross, route_of = load(slug)
     known = {core for _, core, _ in roads}
     text_u = text.upper()
     named_routes = route_in(text_u, st_prefix, routes)
-    results = []
     seen = set()
-    by_anchor = {}
+    found = []
     for heard, suf, start, toks, anchor in phrases(text_u):
         if heard in known or heard in seen:
             continue
@@ -234,22 +275,19 @@ def match(slug, text, top=3):
             if core != heard and re.search(r"\b" + re.escape(core) + r"\b", ctx):
                 crossing.add(name.upper())
         has_cross_word = bool(set(toks[max(0, start - 8):start + 10]) & CROSS_WORDS)
-        scored = []
-        for name, core, csuf in roads:
-            sc = similarity(heard, core)
-            if sc < 0.55:
-                continue
-            why = []
-            if suf and csuf and suf == csuf:
-                sc += 0.04
-            elif suf and csuf and suf != csuf:
-                sc -= 0.03
-            meets = sorted(c for c in crossing if c in cross.get(name.upper(), set()))
-            if meets and has_cross_word:
-                sc += 0.15
-                why.append("meets " + ", ".join(m.title() if not re.match(r"^(KY|US|SR|WV|I) ", m) else m for m in meets))
-            scored.append((min(sc, 1.0), name, why))
-        scored.sort(reverse=True)
+        found.append([heard, suf, start, anchor, crossing, has_cross_word, None])
+    # pass 1: each phrase on its own; pass 2: two misheard roads named together ("BELFONT ROAD AND
+    # GREENBOW BOULEVARD") cross-check each other through their best candidates
+    for f in found:
+        f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of)
+    tops = [(f[2], f[6][0][1].upper()) for f in found if f[6] and f[6][0][0] >= 0.86]
+    for f in found:
+        extra = {name for st, name in tops if st != f[2] and abs(st - f[2]) <= 10}
+        if extra - f[4]:
+            f[4] = f[4] | extra
+            f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of)
+    by_anchor = {}
+    for heard, suf, start, anchor, crossing, has_cross_word, scored in found:
         best = scored[:top]
         lines = []
         for k, (sc, name, why) in enumerate(best):
@@ -259,8 +297,8 @@ def match(slug, text, top=3):
                 continue
             if k > 0 and verdict == "STRONG":
                 verdict = "POSSIBLE"
-            lines.append(f'  -> {name}  score {sc:.2f}  {verdict}' + (f"  ({'; '.join(why)})" if why else ""))
-        top_score = best[0][0] if best else 0
+            lines.append(f'  -> {name}  score {min(sc, 1.0):.2f}  {verdict}' + (f"  ({'; '.join(why)})" if why else ""))
+        top_score = min(best[0][0], 1.0) if best else 0
         prev = by_anchor.get(anchor)
         if prev is None or top_score > prev[0] + 0.02 or (abs(top_score - prev[0]) <= 0.02 and len(heard) > prev[2]):
             by_anchor[anchor] = (top_score, (f'heard "{heard} {suf}"', lines), len(heard))
