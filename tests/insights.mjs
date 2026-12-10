@@ -99,3 +99,18 @@ await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => se
 f9 = sq.prepare("SELECT views, reach FROM post_stats WHERE post_id = 9").get();
 assert.equal(f9.reach, 1100);
 console.log("fallback metrics ok");
+// Earnings come in cents.
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad");
+globalThis.fetch = async (u, init) => { const s = String(u);
+  if (!s.includes("/insights")) return of2(u, init);
+  const m = new URL(s).searchParams.get("metric").split(",");
+  const val = { post_media_view: 10, post_total_media_view_unique: 8, post_clicks: 1, content_monetization_earnings: 148 };
+  return new Response(JSON.stringify({ data: m.filter((n) => val[n] != null).map((name) => ({ name, period: "lifetime", values: [{ value: val[name] }] })) })); };
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+assert.equal(sq.prepare("SELECT earnings FROM post_stats WHERE post_id = 9").get().earnings, 1.48);
+// The one-time fix divides old saved values once.
+sq.prepare("UPDATE post_stats SET earnings = 250 WHERE post_id = 1").run(); kv.delete("ins:cents"); kv.delete("ins:last");
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+kv.delete("ins:last"); await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+assert.equal(sq.prepare("SELECT earnings FROM post_stats WHERE post_id = 1").get().earnings, 2.5);
+console.log("earnings in dollars ok");

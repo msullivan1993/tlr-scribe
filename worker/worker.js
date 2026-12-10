@@ -4519,6 +4519,12 @@ async function statsRecordPublish(env, row, info) {
   } catch (e) { console.warn("post stats: record failed", String(e)); }
 }
 // Money values: a number, { microAmount } / { amount } / { value }, or a list of those.
+// content_monetization_earnings comes back as a plain number in CENTS (owner checked against Meta Business Suite,
+// 2026-12-10); money objects ({ microAmount }...) go through moneyOf.
+function earningsOf(v) {
+  if (typeof v === "number" || (typeof v === "string" && v.trim() !== "" && Number.isFinite(+v))) return Number(v) / 100;
+  return moneyOf(v);
+}
 function moneyOf(v) {
   if (v == null) return null;
   if (typeof v === "number") return v;
@@ -4595,7 +4601,7 @@ async function statsFetchPost(env, db, row, bad) {
       ON CONFLICT(post_id) DO UPDATE SET fb_id = ?2, published_at = ?3, image = ?4, link_comment = ?5, variant_src = ?6, views = ?7, reach = ?8, clicks = ?9,
         link_clicks = ?10, reactions = ?11, comments = ?12, shares = ?13, earnings = ?14, raw = ?15, checked_at = ?16, checks = post_stats.checks + 1, error = ?17`)
       .bind(row.id, row.fb_id, row.published_at, image, link, src, num(ins.post_media_view), num(ins.post_total_media_view_unique), clicks, linkClicks,
-        reactions, comments, shares, moneyOf(earnRaw), JSON.stringify(ins).slice(0, 2000), now, insErr).run();
+        reactions, comments, shares, earningsOf(earnRaw), JSON.stringify(ins).slice(0, 2000), now, insErr).run();
     return { ok: true, insErr };
   } catch (e) {
     const err = String(e.message || e).slice(0, 200);
@@ -4613,6 +4619,11 @@ async function insightsCheck(env, force) {
   await env.SEEN.put("ins:last", String(Date.now()));
   const db = await statsDb(env);
   await postsDb(env);
+  // One-time fix: earnings saved before 2026-12-10 were cents saved as dollars.
+  if (!(await env.SEEN.get("ins:cents"))) {
+    await db.prepare("UPDATE post_stats SET earnings = earnings / 100.0 WHERE earnings IS NOT NULL").run();
+    await env.SEEN.put("ins:cents", String(Date.now()));
+  }
   const now = Date.now(), H = 3600000;
   const finalAge = Number(env.INSIGHTS_DAYS || 7) * 24 * H;
   const batch = Math.min(Math.max(Number(env.INSIGHTS_BATCH) || 8, 1), 25);
