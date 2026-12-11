@@ -1608,7 +1608,7 @@ async function noteAlert(env, systemLabel) {
 
 // FOLLOW-UP TRAFFIC: the fire page often has only a landmark; the EMS or law page on the same system, or a
 // state police unit, gives the address minutes later. Such a line is bundled and wakes Claude at once.
-const FOLLOW_PLACE = /\b\d{1,6}\s+(?:[A-Z0-9'.-]+\s+){0,4}(?:ROAD|RD|STREET|ST|DRIVE|DR|AVENUE|AVE|LANE|LN|HIGHWAY|HWY|ROUTE|RT|PIKE|BRANCH|HOLLOW|HOLLER|FORK|CREEK|COURT|CT|CIRCLE|WAY|BOULEVARD|BLVD|LOOP|PLACE|TRAIL|RIDGE|BOTTOM|PARKWAY)\b|\b(?:US|KY|WV|OH|VA|STATE ROUTE|STATE HIGHWAY|ROUTE|INTERSTATE|I)[- ]?\d{1,3}\b.{0,40}\b(?:MILE ?MARKER|MM|EXIT|AT|AND|NEAR)\b|\bMILE ?MARKER\s+\d+/i;
+const FOLLOW_PLACE = /\b\d{1,6}\s+(?:[A-Z0-9'.-]+\s+){0,4}(?:ROAD|RD|STREET|ST|DRIVE|DR|AVENUE|AVE|LANE|LN|HIGHWAY|HWY|ROUTE|RT|PIKE|BRANCH|HOLLOW|HOLLER|FORK|CREEK|COURT|CT|CIRCLE|WAY|BOULEVARD|BLVD|LOOP|PLACE|TRAIL|RIDGE|BOTTOM|PARKWAY|TERRACE|TER|ALLEY|SPUR|HEIGHTS|ESTATES|TURNPIKE)\b|\b(?:US|KY|WV|OH|VA|STATE ROUTE|STATE HIGHWAY|ROUTE|INTERSTATE|I)[- ]?\d{1,3}\b.{0,40}\b(?:MILE ?MARKER|MM|EXIT|AT|AND|NEAR)\b|\bMILE ?MARKER\s+\d+/i;
 const STATE_POLICE_SYS = /state police|highway patrol|\bksp\b|\bwvsp\b|\bvsp\b|\boshp\b/i;
 async function followUpCheck(env) {
   const mins = Number(env.CONTEXT_FOLLOW_MINUTES ?? 20);

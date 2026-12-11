@@ -14,6 +14,7 @@ Usage (from the repository root):
 
 Output: one block per road-like phrase not already in the county's road list, best candidates first:
   heard "OPHRAH ROAD" -> Okera Road  score 0.91  STRONG  (meets KY 2)
+"same sound" after a STRONG verdict = only the spelling differs (SIOUX TERRACE -> Sue Terrace).
 Verdicts: STRONG = use it; POSSIBLE = use only if the department, area or other traffic agrees;
 nothing listed = no good match, treat the road as unknown.
 Standard library only.
@@ -30,6 +31,11 @@ SUFFIX = {
     "COURT": "COURT", "CT": "COURT", "CIRCLE": "CIRCLE", "LOOP": "LOOP", "TRAIL": "TRAIL",
     "BOTTOM": "BOTTOM", "RUN": "RUN", "HIGHWAY": "HIGHWAY", "BOULEVARD": "BOULEVARD", "PLACE": "PLACE",
     "GAP": "GAP", "MOUNTAIN": "MOUNTAIN", "FLATS": "FLATS", "HEIGHTS": "HEIGHTS", "ESTATES": "ESTATES",
+    # 2026-12-11: "SIOUX TERRACE" (= Sue Terrace) was never checked because TERRACE was not a road word
+    "TERRACE": "TERRACE", "TER": "TERRACE", "TERR": "TERRACE", "ALLEY": "ALLEY", "SPUR": "SPUR",
+    "PARKWAY": "PARKWAY", "PKWY": "PARKWAY", "BLVD": "BOULEVARD", "HWY": "HIGHWAY", "CIR": "CIRCLE",
+    "PL": "PLACE", "TRL": "TRAIL", "TURNPIKE": "TURNPIKE", "CONNECTOR": "CONNECTOR", "SQUARE": "SQUARE",
+    "PLAZA": "PLAZA", "ROW": "ROW", "ADDITION": "ADDITION",
 }
 STOP = {"THE", "ON", "TO", "OF", "FOR", "AND", "A", "AN", "AT", "IN", "OFF", "NEAR", "BY", "HE", "SHE",
         "IS", "WAS", "UP", "DOWN", "OUT", "RESPOND", "RESPONDING", "UNITS", "UNIT", "AREA", "WITH",
@@ -41,6 +47,12 @@ CROSS_WORDS = {"AND", "AT", "&", "NEAR", "OFF", "BY", "PAST"}
 
 
 # --- sound key -----------------------------------------------------------------------------------
+def unsilent(text):
+    """Spell out silent endings the transcriber may write for a plain sound: SIOUX = SUE, BEAUX = BO."""
+    t = re.sub(r"OUX\b", "U", text.upper())
+    return re.sub(r"EAUX?\b", "O", t)
+
+
 def skeleton(word):
     """Consonant skeleton for radio + accent matching. 'OKERA' -> 'AKR', 'OPHRAH' -> 'AFR'."""
     s = re.sub(r"[^A-Z]", "", word.upper())
@@ -128,11 +140,12 @@ def jaro_winkler(s1, s2):
 
 def similarity(heard, core):
     """0..1: mostly the sound skeleton, partly the spelling."""
-    a, b = skeleton(heard.replace(" ", "")), skeleton(core.replace(" ", ""))
+    h, c = unsilent(heard).replace(" ", ""), unsilent(core).replace(" ", "")
+    a, b = skeleton(h), skeleton(c)
     if not a or not b:
         return 0.0
     sk = max(0.0, 1 - wdist(a, b) / max(len(a), len(b), 2))
-    jw = jaro_winkler(heard.replace(" ", ""), core.replace(" ", ""))
+    jw = jaro_winkler(h, c)
     return 0.65 * sk + 0.35 * jw
 
 
@@ -253,6 +266,13 @@ def _score(heard, suf, crossing, has_cross_word, roads, cross, route_of):
             why.append("meets " + ", ".join(meets))
         scored.append((sc, name, why))  # uncapped, so the suffix bonus still separates Road from Street
     scored.sort(reverse=True)
+    # SAME SOUND: the heard name is only spelled differently (SIOUX TERRACE = Sue Terrace): the same sound
+    # key and road word, and no other listed road shares them. auto-post.md lets it stand without a cross road.
+    if scored and suf:
+        key = skeleton(unsilent(heard).replace(" ", ""))
+        same = [n for n, c, cs in roads if cs == suf and skeleton(unsilent(c).replace(" ", "")) == key]
+        if len(same) == 1 and same[0] == scored[0][1] and scored[0][0] >= 0.86:
+            scored[0][2].append("same sound")
     return scored
 
 
