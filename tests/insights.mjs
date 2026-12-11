@@ -119,7 +119,7 @@ sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.d
 globalThis.fetch = async (u, init) => { const s = String(u);
   if (!s.includes("/insights")) return of2(u, init);
   const m = new URL(s).searchParams.get("metric");
-  const val = { post_media_view: 10, post_total_media_view_unique: 8, content_monetization_earnings: { value: 256 } };
+  const val = { post_media_view: 10, post_total_media_view_unique: 8, content_monetization_earnings: { currency: "USD", microAmount: 256000000 } };
   return new Response(JSON.stringify({ data: val[m] != null ? [{ name: m, period: "lifetime", values: [{ value: val[m] }] }] : [] })); };
 await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
 assert.equal(sq.prepare("SELECT earnings FROM post_stats WHERE post_id = 9").get().earnings, 2.56);
