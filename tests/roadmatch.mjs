@@ -13,6 +13,7 @@ const dir = mkdtempSync(join(tmpdir(), "roadmatch-"));
 mkdirSync(join(dir, "local", "roads"), { recursive: true });
 writeFileSync(join(dir, "local", "roads", "test-wv.txt"), [
   "# test roads", "## ROADS", "Sue Terrace", "Shaw Street", "Okera Road", "Main Street", "Sea Lane", "See Lane",
+  "Nauvoo-Pond Creek Road", "Pine Creek Road", "Knapp Road", "Concord Drive", "Poplar Street",
   "## ROUTE NUMBERS", "WV 2", "## INTERSECTIONS", "Okera Road & WV 2 = 38.1,-82.1",
 ].join("\n") + "\n");
 const run = (text) => spawnSync(py, [join(here, "..", "tools", "roadmatch.py"), "test-wv", "-"], { cwd: dir, input: text, encoding: "utf8" }).stdout;
@@ -29,6 +30,20 @@ try {
   // Two listed roads share the sound (Sea Lane, See Lane): never "same sound".
   r = run("TREE DOWN ON SI LANE");
   assert.doesNotMatch(r, /same sound/, r);
+  // 2026-12-11: "597 NAPA CONCRETE" (no road word) was Nauvoo-Pond Creek Road; it was never checked.
+  r = run("POSSIBLE CODE 4 IN THE AREA OF 597 NAPA CONCRETE IN THE AREA OF 597 NAPA CONCRETE RECEIVED A CRASH NOTIFICATION TIME NOW 1233");
+  assert.match(r, /heard "NAPA CONCRETE" \(after a house number, no road word\)\n  -> Nauvoo-Pond Creek Road .*POSSIBLE/, r);
+  assert.doesNotMatch(r, /Knapp Road/, r);
+  // The name's own road word: "NAPA POND CREEK ROAD" is Nauvoo-Pond Creek Road first, not Pine Creek Road.
+  for (const t of ["597 NAPA POND CREEK ROAD", "597 NAPA CON CREEK", "5097 NAVOO POND CREEK"]) {
+    r = run(t);
+    assert.match(r, /heard "[^"]+"[^\n]*\n  -> Nauvoo-Pond Creek Road/, t + "\n" + r);
+  }
+  // Unit and time numbers are not house numbers; words after a house number that sound like no road print nothing.
+  r = run("SQUAD 10 UNION FD MEMBERS TIME NOW 1233");
+  assert.match(r, /no unknown road names found/, r);
+  r = run("1200 DOLLAR GENERAL");
+  assert.doesNotMatch(r, /after a house number/, r);
   console.log("roadmatch ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

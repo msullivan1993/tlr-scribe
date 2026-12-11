@@ -14,6 +14,9 @@ Usage (from the repository root):
 
 Output: one block per road-like phrase not already in the county's road list, best candidates first:
   heard "OPHRAH ROAD" -> Okera Road  score 0.91  STRONG  (meets KY 2)
+Words right after a house number with no road word ("597 NAPA CONCRETE") are checked too: they are
+usually a garbled road name (Nauvoo-Pond Creek Road), and a D or T ending a word before a consonant is
+swallowed ("POND CREEK" said "PON CREEK").
 "same sound" after a STRONG verdict = only the spelling differs (SIOUX TERRACE -> Sue Terrace).
 Verdicts: STRONG = use it; POSSIBLE = use only if the department, area or other traffic agrees;
 nothing listed = no good match, treat the road as unknown.
@@ -138,9 +141,15 @@ def jaro_winkler(s1, s2):
     return j + p * 0.1 * (1 - j)
 
 
+def elide(text):
+    """A D (or T) ending a word before a consonant is swallowed in speech: "POND CREEK" is said "PON CREEK"
+    (2026-12-11: Nauvoo-Pond Creek Road came through as "NAPA CONCRETE")."""
+    return re.sub(r"N[DT](?=[ -]+[^AEIOU\W])", "N", text)
+
+
 def similarity(heard, core):
     """0..1: mostly the sound skeleton, partly the spelling."""
-    h, c = unsilent(heard).replace(" ", ""), unsilent(core).replace(" ", "")
+    h, c = elide(unsilent(heard)).replace(" ", "").replace("-", ""), elide(unsilent(core)).replace(" ", "").replace("-", "")
     a, b = skeleton(h), skeleton(c)
     if not a or not b:
         return 0.0
@@ -212,10 +221,30 @@ def route_in(text, st_prefix, routes):
     return found
 
 
+# words before a number that make it a unit, time or count, not a house number
+NOT_HOUSE = {"SQUAD", "ENGINE", "MEDIC", "RESCUE", "STATION", "CODE", "SIGNAL", "UNIT", "UNITS", "TIME", "NOW",
+             "MILE", "MARKER", "EXIT", "ROUTE", "HIGHWAY", "COUNTY", "TOWNSHIP", "STATE", "US", "KY", "SR", "WV",
+             "I", "INTERSTATE", "TRUCK", "TANKER", "BRUSH", "LADDER", "CAR", "BATTALION", "CHIEF", "TEN", "TONE",
+             "AGE", "AGED", "YEAR", "YEARS", "CHANNEL", "TAC", "OPS", "FIRE", "EMS", "AMBULANCE", "BOX"}
+
+
 def phrases(text):
-    """(heard words, suffix, word index) for each road-like phrase: 1-3 words before a road word."""
+    """(heard words, suffix, word index) for each road-like phrase: 1-3 words before a road word; also
+    1-3 words after a house number with no road word ("597 NAPA CONCRETE" = 597 Nauvoo-Pond Creek Road)."""
     t = re.sub(r"[^A-Z0-9& ]", " ", text.upper()).split()
     out = []
+    for i, w in enumerate(t):
+        if not re.fullmatch(r"\d{2,5}", w) or (i and t[i - 1] in NOT_HOUSE):
+            continue
+        run = []
+        for x in t[i + 1:i + 4]:
+            if x.isdigit() or x in STOP or x in SUFFIX or x in CROSS_WORDS:
+                break
+            run.append(x)
+        if run and (i + 1 + len(run) >= len(t) or t[i + 1 + len(run)] not in SUFFIX):
+            # the whole run, and without its last word ("NAPA CONCRETE RECEIVED"); one anchor, longest first
+            for n in ([len(run), len(run) - 1] if len(run) >= 3 else [len(run)]):
+                out.append((" ".join(run[:n]), None, i + 1, t, -1 - i))
     for i, w in enumerate(t):
         if w not in SUFFIX:
             continue
@@ -253,10 +282,14 @@ def _score(heard, suf, crossing, has_cross_word, roads, cross, route_of):
     scored = []
     for name, core, csuf in roads:
         sc = similarity(heard, core)
-        if sc < 0.55:
+        # the heard road word may be part of the name: "NAVOO POND CREEK" = Nauvoo-Pond Creek Road
+        whole = similarity(f"{heard} {suf}", core) if suf and SUFFIX.get(core.split()[-1]) == suf else 0
+        if sc < 0.55 and whole < 0.55:
             continue
         why = []
-        if suf and csuf and suf == csuf:
+        if whole > sc:
+            sc = whole
+        elif suf and csuf and suf == csuf:
             sc += 0.04
         elif suf and csuf and suf != csuf:
             sc -= 0.03
@@ -319,9 +352,18 @@ def match(slug, text, top=3):
                 verdict = "POSSIBLE"
             lines.append(f'  -> {name}  score {min(sc, 1.0):.2f}  {verdict}' + (f"  ({'; '.join(why)})" if why else ""))
         top_score = min(best[0][0], 1.0) if best else 0
+        if not suf and not lines:
+            continue  # words after a house number that sound like no road: a business or a name, not news
         prev = by_anchor.get(anchor)
-        if prev is None or top_score > prev[0] + 0.02 or (abs(top_score - prev[0]) <= 0.02 and len(heard) > prev[2]):
-            by_anchor[anchor] = (top_score, (f'heard "{heard} {suf}"', lines), len(heard))
+        if anchor < 0 and prev is not None:
+            continue  # after a house number: the longer reading that matched wins
+        # A longer reading that still sounds like a road wins: "NAPA POND CREEK ROAD" is Nauvoo-Pond Creek Road
+        # (0.86), not Pine Creek Road from "POND CREEK" alone (0.94). A shorter one wins only over a weak longer one.
+        longer_ok = prev is not None and len(heard) > prev[2] and top_score >= 0.80
+        shorter_ok = prev is not None and len(heard) < prev[2] and prev[0] < 0.80 and top_score > prev[0] + 0.02
+        if prev is None or longer_ok or shorter_ok or (abs(top_score - prev[0]) <= 0.02 and len(heard) > prev[2]):
+            head = f'heard "{heard} {suf}"' if suf else f'heard "{heard}" (after a house number, no road word)'
+            by_anchor[anchor] = (top_score, (head, lines), len(heard))
     return [v[1] for _, v in sorted(by_anchor.items())]
 
 
