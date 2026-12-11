@@ -3583,7 +3583,8 @@ function headerChecks(text) {
 const WORDING_SLIPS = [
   [/\bdispatch (?:first |later )?(?:said|advised|relayed|reported)\b/i, 'narrates the radio: write the fact, or "the caller reported..." (BANNED PHRASES)'],
   [/\b(?:was|were) reported\b/i, 'passive "was reported": name who said it ("The caller reported...", "Crews report...") or state what crews confirm (STATE WHAT CREWS CONFIRM)'],
-  [/\b(?:with|of|reported|possible|possibly|any) injur(?:y|ies)\b|\b(?:injured|(?:is|are|was|were|be|been) hurt)\b/i, 'bare "injuries": say what is hurt ("One female is complaining of a neck injury.") or write "unknown injuries" (INJURIES IN PLAIN WORDS)'],
+  [/\b(?:with|of|reported|possible|possibly|any) injur(?:y|ies)\b|\b(?:injured|(?:is|are|was|were|be|been) hurt)\b/i, 'bare "injuries": say what is hurt ("One female is complaining of a neck injury.") or "one female with unknown injuries" (INJURIES IN PLAIN WORDS)'],
+  [/\b(?:has|have|had) unknown injuries\b/i, 'write "<person> with unknown injuries" ("...involving one female with unknown injuries") (INJURIES IN PLAIN WORDS)'],
   [/\b(?:were dispatched|was dispatched|were paged|was paged)\b/i, 'write "is responding" or "has been paged" (Updates 5)'],
   [/\b(?:vehicle versus|non-injury)\b/i, 'radio wording: "a crash involving a pedestrian", "a crash with no injuries" (LIMITED JARGON)'],
   [/\b(?:nothing showing|ground contact|radio traffic)\b/i, 'radio jargon: say it the way a neighbor would (LIMITED JARGON)'],
