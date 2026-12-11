@@ -3578,8 +3578,19 @@ function headerChecks(text) {
   for (const m of loc.matchAll(/\b(\d+) block of\b/g)) if (Number(m[1]) % 100 !== 0) out.push(`"${m[1]} block": a block number always ends in 00 (LOCATION 3)`);
   return out;
 }
-// Body sentences that open with "A" or "An" (RULES.md WORDING, NO SENTENCE STARTS WITH "A" OR "AN"): the owner
-// finds them hard to read. Header, footer and UPDATE time prefixes are skipped. Advice only, like headerChecks.
+// Readability slips in the body that the rules forbid (RULES.md WORDING), found the same way every time so the scribe
+// fixes them in the same run, like headerChecks. Header, footer and UPDATE time prefixes are skipped. Advice only.
+const WORDING_SLIPS = [
+  [/\bdispatch (?:first |later )?(?:said|advised|relayed|reported)\b/i, 'narrates the radio: write the fact, or "the caller reported..." (BANNED PHRASES)'],
+  [/\b(?:was|were) reported\b/i, 'passive "was reported": name who said it ("The caller reported...", "Crews report...") or state what crews confirm (STATE WHAT CREWS CONFIRM)'],
+  [/\bcomplaining of\b/i, '"complaining of": write "is hurt" or "has leg pain" (INJURIES IN PLAIN WORDS)'],
+  [/\b(?:were dispatched|was dispatched|were paged|was paged)\b/i, 'write "is responding" or "has been paged" (Updates 5)'],
+  [/\b(?:vehicle versus|non-injury)\b/i, 'radio wording: "a crash involving a pedestrian", "a crash with no injuries" (LIMITED JARGON)'],
+  [/\b(?:nothing showing|ground contact|radio traffic)\b/i, 'radio jargon: say it the way a neighbor would (LIMITED JARGON)'],
+  [/\bcan cancel\b/i, 'filler: units told they can cancel never goes in a post (Updates 1)'],
+  [/\binjuries (?:were|are) unknown\b/i, '"Injuries were unknown": leave it out; say injuries only when someone reports them or reports none'],
+  [/\baccording to the caller\b/i, 'start with the source: "The caller reported..."'],
+];
 function wordingChecks(text) {
   const lines = String(text || "").split("\n").slice(1);
   const end = lines.findIndex((l) => /^Information is from\b/.test(l.trim()));
@@ -3587,7 +3598,11 @@ function wordingChecks(text) {
   for (const raw of end >= 0 ? lines.slice(0, end) : lines) {
     const line = raw.trim().replace(/^UPDATE \d{1,2}:\d{2}\s*[AP]M:\s*/i, "");
     for (const s of line.split(/(?<=[.!?])\s+/)) {
-      if (/^(A|An)\s/.test(s)) out.push(`sentence starts with "${s.split(/\s+/)[0]}": "${s.slice(0, 70)}${s.length > 70 ? "..." : ""}" (WORDING: start with who or what is acting, "The caller reported...", "Crews requested...", "One person...", or fold it into the sentence before)`);
+      if (!s) continue;
+      const q = `"${s.slice(0, 70)}${s.length > 70 ? "..." : ""}"`;
+      if (/^(A|An)\s/.test(s)) out.push(`${q}: starts with "${s.split(/\s+/)[0]}"; start with who or what is acting ("The caller reported...", "Crews requested...", "One person..."), or fold it into the sentence before (NO SENTENCE STARTS WITH "A" OR "AN")`);
+      if (/^(?:The )?first (?:engine|unit|truck|crew) (?:is|has arrived) on scene\.$/i.test(s)) out.push(`${q}: an arrival alone is not news; wait for the size-up (Updates 1)`);
+      for (const [re, why] of WORDING_SLIPS) if (re.test(s)) out.push(`${q}: ${why}`);
     }
   }
   return out;

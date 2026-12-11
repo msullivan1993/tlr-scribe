@@ -30,12 +30,15 @@ assert.equal(isOngoingText(crash + "\n\nUPDATE 6:51 PM: The call was cancelled."
 assert.equal(isOngoingText(crash + "\n\nUPDATE 7:20 PM: Crews cleared the scene, and the road remains closed."), false);
 // Body sentences that start with "A" or "An" are flagged (WORDING); header, footer and UPDATE prefixes are not.
 let wc = w.slice(w.indexOf("function wordingChecks")); wc = wc.slice(0, wc.indexOf("\n}\n") + 3);
-const wordingChecks = new Function(wc + "; return wordingChecks;")();
+let slips = w.slice(w.indexOf("const WORDING_SLIPS")); slips = slips.slice(0, slips.indexOf("\n];\n") + 4);
+const wordingChecks = new Function(slips + wc + "; return wordingChecks;")();
 const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.\n🎧 A footer line.";
 assert.equal(wordingChecks(crash + foot).length, 0);
 const bad = wordingChecks(crash + " A female was reported complaining of injuries.\n\nUPDATE 6:51 PM: A medical helicopter has been requested. The caller reported a car in a ditch." + foot);
-assert.equal(bad.length, 2);
-assert.match(bad[0], /"A": "A female/);
-assert.match(bad[1], /"A": "A medical helicopter/);
+assert.equal(bad.filter((x) => /starts with "A"/.test(x)).length, 2);
+assert.ok(bad.some((x) => /passive "was reported"/.test(x)));
+assert.ok(bad.some((x) => /complaining of/.test(x)));
+const radio = wordingChecks(crash + " Dispatch said both were out of the vehicles. Injuries were unknown.\n\nUPDATE 3:16 PM: The first engine is on scene.\n\nUPDATE 3:20 PM: Crews report nothing showing. Other units were told they can cancel." + foot);
+for (const re of [/narrates the radio/, /Injuries were unknown/, /arrival alone/, /radio jargon/, /can cancel/]) assert.ok(radio.some((x) => re.test(x)), String(re));
 assert.equal(wordingChecks(crash + " Crews requested a medical helicopter for an adult male." + foot).length, 0);
 console.log("header ok");
