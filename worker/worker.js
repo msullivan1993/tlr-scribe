@@ -4539,7 +4539,7 @@ function moneyOf(v) {
   return null;
 }
 async function insightsBad(env) {
-  const m = safeParse((env.SEEN && (await env.SEEN.get("ins:bad"))) || "{}") || {};
+  const m = safeParse((env.SEEN && (await env.SEEN.get("ins:bad2"))) || "{}") || {};
   const now = Date.now();
   for (const k of Object.keys(m)) if (k !== "__why" && now - m[k] > 7 * 86400000) { delete m[k]; if (m.__why) delete m.__why[k]; }
   return m;
@@ -4554,8 +4554,8 @@ async function readInsights(env, fbId, bad, page = null) {
   const take = (d) => { if (!out.__raw) Object.defineProperty(out, "__raw", { value: JSON.stringify(d).slice(0, 300) }); for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) { const k = Object.keys(INSIGHT_FALLBACK).find((n) => INSIGHT_FALLBACK[n] === x.name) || x.name; if (out[k] == null) out[k] = v.value; } } };
   if (!want.length) return out;
   const isBad = (e) => /metric/i.test(String(e.message || e)) && /#100|invalid|valid/i.test(String(e.message || e));
-  try { take(await fbCall(env, `${fbId}/insights`, { metric: want.join(","), period: "lifetime" }, "GET", page)); return out; }
-  catch (e) { if (want.length === 1) { if (!isBad(e)) throw e; bad[want[0]] = Date.now(); why[want[0]] = String(e.message || e).slice(0, 160); } }
+  // Always one metric per call: asked together with the older metrics, Facebook drops or refuses the "media view"
+  // ones (probe on the TSN Page, 2026-12-10: each works alone on v24-v26), which left views and reach blank.
   // One at a time. A metric refused for another reason (say, earnings on a page outside Content Monetization) is
   // skipped too when others work; when every metric fails, the first error is the answer.
   const errs = {};
@@ -4656,6 +4656,11 @@ async function insightsCheck(env, force) {
     await db.prepare("UPDATE post_stats SET earnings = earnings / 100.0 WHERE earnings IS NOT NULL").run();
     await env.SEEN.put("ins:cents", String(Date.now()));
   }
+  // One-time: re-read posts saved with blank views/reach (before the one-metric-per-call fix), newest first.
+  if (!(await env.SEEN.get("ins:mv"))) {
+    await db.prepare("UPDATE post_stats SET checked_at = 1 WHERE views IS NULL AND checked_at IS NOT NULL").run();
+    await env.SEEN.put("ins:mv", String(Date.now()));
+  }
   const now = Date.now(), H = 3600000;
   const finalAge = Number(env.INSIGHTS_DAYS || 7) * 24 * H;
   const batch = Math.min(Math.max(Number(env.INSIGHTS_BATCH) || 8, 1), 25);
@@ -4676,7 +4681,7 @@ async function insightsCheck(env, force) {
     if (!res.ok) { errors++; lastErr = res.err; }
     if (res.insErr) insErr = res.insErr;
   }
-  await env.SEEN.put("ins:bad", JSON.stringify(bad));
+  await env.SEEN.put("ins:bad2", JSON.stringify(bad));
   const st = { at: now, read: n, errors, error: lastErr || insErr || null, skipped_metrics: Object.keys(bad).filter((k) => k !== "__why").map((k) => (bad.__why && bad.__why[k] ? `${k} (${bad.__why[k]})` : k)) };
   if (n || force) await env.SEEN.put("ins:status", JSON.stringify(st));
   return st;
