@@ -4610,6 +4610,38 @@ async function statsFetchPost(env, db, row, bad) {
     return { ok: false, err };
   }
 }
+// Diagnosis for blank views/reach: one recent post, each candidate metric alone, per API version. Read-only GETs.
+async function insightsProbe(env) {
+  if (!insightsOn(env)) throw new Error("post stats are off");
+  const db = await postsDb(env);
+  const row = await db.prepare("SELECT id, fb_id, page, published_at FROM posts WHERE state = 'published' AND fb_id IS NOT NULL AND fb_id NOT LIKE 'publer:%' AND published_at < ?1 ORDER BY published_at DESC LIMIT 1").bind(Date.now() - 6 * 3600000).first().catch(() => null)
+    || await db.prepare("SELECT id, fb_id, published_at FROM posts WHERE state = 'published' AND fb_id IS NOT NULL AND fb_id NOT LIKE 'publer:%' AND published_at < ?1 ORDER BY published_at DESC LIMIT 1").bind(Date.now() - 6 * 3600000).first();
+  if (!row) throw new Error("no published post older than 6 hours");
+  const pg = (row.page && typeof fbPage === "function" && fbPage(env, row.page)) || fbPages(env)[0];
+  const token = String(pg.token || "").trim();
+  const metrics = ["post_media_view", "post_total_media_view_unique", "post_impressions", "post_impressions_unique", "post_impressions_organic", "post_engaged_users", "post_video_views", "post_reactions_by_type_total", "post_clicks"];
+  const versions = [...new Set([env.FB_API_VERSION || "v25.0", "v24.0", "v25.0", "v26.0"])];
+  const out = { post: row.id, fb_id: row.fb_id, published: localTime(row.published_at), results: {} };
+  const ask = async (ver, path, params) => {
+    const u = `https://graph.facebook.com/${ver}/${path}?${new URLSearchParams({ ...params, access_token: token })}`;
+    try { const r = await fetch(u, { signal: AbortSignal.timeout(15000) }); const d = safeParse(await r.text()) || {};
+      if (d.error) return `ERROR ${d.error.code || r.status}: ${String(d.error.message || "").slice(0, 120)}`;
+      return JSON.stringify(d.data || d).slice(0, 200);
+    } catch (e) { return "no answer: " + String(e.message || e).slice(0, 60); }
+  };
+  for (const ver of versions) {
+    const res = (out.results[ver] = {});
+    for (const m of metrics) res[m] = await ask(ver, `${row.fb_id}/insights`, { metric: m, period: "lifetime" });
+    res["post_media_view (no period)"] = await ask(ver, `${row.fb_id}/insights`, { metric: "post_media_view" });
+  }
+  // A photo post also has a photo object; its insights may be served instead.
+  const obj = await ask(versions[0], row.fb_id, { fields: "object_id,status_type,attachments{target}" });
+  out.post_object = obj;
+  const oid = (obj.match(/"object_id":"(\d+)"/) || obj.match(/"target":\{"id":"(\d+)"/) || [])[1];
+  if (oid) out.photo_insights = { id: oid, post_media_view: await ask(versions[0], `${oid}/insights`, { metric: "post_media_view", period: "lifetime" }), post_impressions: await ask(versions[0], `${oid}/insights`, { metric: "post_impressions", period: "lifetime" }) };
+  out.token = await ask(versions[0], "me", { fields: "id,name" });
+  return out;
+}
 // Cron: read the posts that are due.
 async function insightsCheck(env, force) {
   if (!insightsOn(env) || !env.SEEN) return null;
@@ -4784,6 +4816,7 @@ const POST_TOOLS = [
       group_by: { type: "string", enum: ["variant", "image", "link_comment", "type", "hour", "day"], description: "variant (default) = image variant + link placement." },
       min_age_hours: { type: "integer", description: "Only posts at least this old count in the group averages (default 24)." },
       limit: { type: "integer", description: "How many single posts to list (default 60, at most 300; 0 for none)." },
+      probe: { type: "boolean", description: "Diagnose blank views/reach: ask Facebook for each views/reach metric name on one recent post, across Graph API versions, and return what each answer was. Read-only." },
     } },
   },
   {
@@ -4794,7 +4827,7 @@ const POST_TOOLS = [
 ];
 
 async function postTool(name, a, env) {
-  if (name === "post_stats") return await postStats(env, a);
+  if (name === "post_stats") return a.probe ? await insightsProbe(env) : await postStats(env, a);
   const db = await postsDb(env);
   const now = Date.now();
   if (name === "post_list") {
