@@ -3583,7 +3583,7 @@ function headerChecks(text) {
 const WORDING_SLIPS = [
   [/\bdispatch (?:first |later )?(?:said|advised|relayed|reported)\b/i, 'narrates the radio: write the fact, or "the caller reported..." (BANNED PHRASES)'],
   [/\b(?:was|were) reported\b/i, 'passive "was reported": name who said it ("The caller reported...", "Crews report...") or state what crews confirm (STATE WHAT CREWS CONFIRM)'],
-  [/\b(?:with|of|reported|possible|possibly|any) injur(?:y|ies)\b|\b(?:injured|(?:is|are|was|were|be|been) hurt)\b/i, 'bare "injuries": say what is hurt ("One female is complaining of a neck injury.") or "one female with unknown injuries" (INJURIES IN PLAIN WORDS)'],
+  [/\b(?:with|of|reported|possible|possibly|any) injur(?:y|ies)\b|\b(?:injured|(?:is|are|was|were|be|been) hurt)\b/i, 'bare "injuries": say what is hurt ("One female is complaining of a neck injury.") or "one female with unknown injuries" (INJURIES IN PLAIN WORDS)', /\b(?:no one|nobody|not|no|none)\b[^,.;]{0,20}\b(?:hurt|injur)/i],
   [/\b(?:has|have|had) unknown injuries\b/i, 'write "<person> with unknown injuries" ("...involving one female with unknown injuries") (INJURIES IN PLAIN WORDS)'],
   [/\b(?:were dispatched|was dispatched|were paged|was paged)\b/i, 'write "is responding" or "has been paged" (Updates 5)'],
   [/\b(?:vehicle versus|non-injury)\b/i, 'radio wording: "a crash involving a pedestrian", "a crash with no injuries" (LIMITED JARGON)'],
@@ -3603,7 +3603,7 @@ function wordingChecks(text) {
       const q = `"${s.slice(0, 70)}${s.length > 70 ? "..." : ""}"`;
       if (/^(A|An)\s/.test(s)) out.push(`${q}: starts with "${s.split(/\s+/)[0]}"; start with who or what is acting ("The caller reported...", "Crews requested...", "One female..."), or fold it into the sentence before (NO SENTENCE STARTS WITH "A" OR "AN")`);
       if (/^(?:The )?first (?:engine|unit|truck|crew) (?:is|has arrived) on scene\.$/i.test(s)) out.push(`${q}: an arrival alone is not news; wait for the size-up (Updates 1)`);
-      for (const [re, why] of WORDING_SLIPS) if (re.test(s)) out.push(`${q}: ${why}`);
+      for (const [re, why, unless] of WORDING_SLIPS) if (re.test(s) && !(unless && unless.test(s))) out.push(`${q}: ${why}`);
     }
   }
   return out;

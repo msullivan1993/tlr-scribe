@@ -38,7 +38,7 @@ const bad = wordingChecks(crash + " A female was reported complaining of injurie
 assert.equal(bad.filter((x) => /starts with "A"/.test(x)).length, 2);
 assert.ok(bad.some((x) => /passive "was reported"/.test(x)));
 assert.ok(bad.some((x) => /bare "injuries"/.test(x)));
-assert.equal(wordingChecks(crash + " One female is complaining of a neck injury. Crews are checking one female with unknown injuries. Crews report no injuries." + foot).length, 0);
+assert.equal(wordingChecks(crash + " One of the drivers said no one was hurt. Crews report the driver is not injured. One female is complaining of a neck injury. Crews are checking one female with unknown injuries. Crews report no injuries." + foot).length, 0);
 assert.ok(wordingChecks(crash + " One female has unknown injuries." + foot).some((x) => /with unknown injuries/.test(x)));
 assert.ok(wordingChecks(crash + " Crews are treating one person with injuries." + foot).some((x) => /bare "injuries"/.test(x)));
 const radio = wordingChecks(crash + " Dispatch said both were out of the vehicles. Injuries were unknown.\n\nUPDATE 3:16 PM: The first engine is on scene.\n\nUPDATE 3:20 PM: Crews report nothing showing. Other units were told they can cancel." + foot);
