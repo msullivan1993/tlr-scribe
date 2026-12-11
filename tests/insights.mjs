@@ -114,3 +114,13 @@ await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => se
 kv.delete("ins:last"); await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
 assert.equal(sq.prepare("SELECT earnings FROM post_stats WHERE post_id = 1").get().earnings, 2.5);
 console.log("earnings in dollars ok");
+// An object-shaped earnings value is cents too.
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last");
+globalThis.fetch = async (u, init) => { const s = String(u);
+  if (!s.includes("/insights")) return of2(u, init);
+  const m = new URL(s).searchParams.get("metric");
+  const val = { post_media_view: 10, post_total_media_view_unique: 8, content_monetization_earnings: { value: 256 } };
+  return new Response(JSON.stringify({ data: val[m] != null ? [{ name: m, period: "lifetime", values: [{ value: val[m] }] }] : [] })); };
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+assert.equal(sq.prepare("SELECT earnings FROM post_stats WHERE post_id = 9").get().earnings, 2.56);
+console.log("object earnings ok");

@@ -4522,8 +4522,10 @@ async function statsRecordPublish(env, row, info) {
 // content_monetization_earnings comes back as a plain number in CENTS (owner checked against Meta Business Suite,
 // 2026-12-10); money objects ({ microAmount }...) go through moneyOf.
 function earningsOf(v) {
-  if (typeof v === "number" || (typeof v === "string" && v.trim() !== "" && Number.isFinite(+v))) return Number(v) / 100;
-  return moneyOf(v);
+  // Facebook wraps it in an object on some posts, so anything without microAmount is treated as cents.
+  if (v != null && typeof v === "object" && JSON.stringify(v).includes("microAmount")) return moneyOf(v);
+  const x = moneyOf(v);
+  return x == null ? null : Math.round(x) / 100;
 }
 function moneyOf(v) {
   if (v == null) return null;
@@ -4657,9 +4659,10 @@ async function insightsCheck(env, force) {
     await env.SEEN.put("ins:cents", String(Date.now()));
   }
   // One-time: re-read posts saved with blank views/reach (before the one-metric-per-call fix), newest first.
-  if (!(await env.SEEN.get("ins:mv"))) {
-    await db.prepare("UPDATE post_stats SET checked_at = 1 WHERE views IS NULL AND checked_at IS NOT NULL").run();
-    await env.SEEN.put("ins:mv", String(Date.now()));
+  if (!(await env.SEEN.get("ins:mv2"))) {
+    // Also re-reads earnings saved in cents (an object-shaped value missed the cents conversion).
+    await db.prepare("UPDATE post_stats SET checked_at = 1 WHERE checked_at IS NOT NULL AND (views IS NULL OR earnings >= 1)").run();
+    await env.SEEN.put("ins:mv2", String(Date.now()));
   }
   const now = Date.now(), H = 3600000;
   const finalAge = Number(env.INSIGHTS_DAYS || 7) * 24 * H;
