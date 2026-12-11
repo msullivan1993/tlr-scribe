@@ -3583,7 +3583,7 @@ function headerChecks(text) {
 const WORDING_SLIPS = [
   [/\bdispatch (?:first |later )?(?:said|advised|relayed|reported)\b/i, 'narrates the radio: write the fact, or "the caller reported..." (BANNED PHRASES)'],
   [/\b(?:was|were) reported\b/i, 'passive "was reported": name who said it ("The caller reported...", "Crews report...") or state what crews confirm (STATE WHAT CREWS CONFIRM)'],
-  [/\bcomplaining of\b/i, '"complaining of": write "is hurt" or "has leg pain" (INJURIES IN PLAIN WORDS)'],
+  [/\b(?:with|of|reported|possible|possibly|any) injur(?:y|ies)\b|\b(?:injured|(?:is|are|was|were|be|been) hurt)\b/i, 'bare "injuries": say what is hurt ("One female is complaining of a neck injury.") or write "unknown injuries" (INJURIES IN PLAIN WORDS)'],
   [/\b(?:were dispatched|was dispatched|were paged|was paged)\b/i, 'write "is responding" or "has been paged" (Updates 5)'],
   [/\b(?:vehicle versus|non-injury)\b/i, 'radio wording: "a crash involving a pedestrian", "a crash with no injuries" (LIMITED JARGON)'],
   [/\b(?:nothing showing|ground contact|radio traffic)\b/i, 'radio jargon: say it the way a neighbor would (LIMITED JARGON)'],
@@ -3600,7 +3600,7 @@ function wordingChecks(text) {
     for (const s of line.split(/(?<=[.!?])\s+/)) {
       if (!s) continue;
       const q = `"${s.slice(0, 70)}${s.length > 70 ? "..." : ""}"`;
-      if (/^(A|An)\s/.test(s)) out.push(`${q}: starts with "${s.split(/\s+/)[0]}"; start with who or what is acting ("The caller reported...", "Crews requested...", "One person..."), or fold it into the sentence before (NO SENTENCE STARTS WITH "A" OR "AN")`);
+      if (/^(A|An)\s/.test(s)) out.push(`${q}: starts with "${s.split(/\s+/)[0]}"; start with who or what is acting ("The caller reported...", "Crews requested...", "One female..."), or fold it into the sentence before (NO SENTENCE STARTS WITH "A" OR "AN")`);
       if (/^(?:The )?first (?:engine|unit|truck|crew) (?:is|has arrived) on scene\.$/i.test(s)) out.push(`${q}: an arrival alone is not news; wait for the size-up (Updates 1)`);
       for (const [re, why] of WORDING_SLIPS) if (re.test(s)) out.push(`${q}: ${why}`);
     }
