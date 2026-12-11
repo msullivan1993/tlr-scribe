@@ -18,6 +18,12 @@ capability) in the environment or in a git-ignored .env file in the repo root. R
   py tools\\fetch_channels.py --system 39053  only systems with this ref (comma-separated for several)
   py tools\\fetch_channels.py --fill          also fill refs in local/channels.csv (existing refs are kept)
   py tools\\fetch_channels.py --fill --force  overwrite existing refs too
+  py tools\\fetch_channels.py --sync-names   after renaming in ThinLine: copy the new system names and talkgroup
+                                             labels into local/ by ref (channels.csv, channels-skipped.csv,
+                                             systems.csv, departments.csv); --dry-run shows the changes only
+  py tools\\fetch_channels.py --sync-names --tonesets C:\\temp\\tonesets.csv
+                                             also list departments.csv tone names ThinLine no longer has
+                                             (export from tools/tonesets.sql; the public API has no tone sets)
   py tools\\fetch_channels.py --calls --hours 168
                                              old way: channels seen in recent calls (servers before 26.12.01)
   py tools\\fetch_channels.py --from C:\\temp\\talkgroups.csv --fill
@@ -28,6 +34,7 @@ In --calls mode pages are fetched --delay seconds apart (default 1.5) and a 429 
 import csv
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -208,6 +215,8 @@ def main():
             w.writerows(rows)
         print(f"{len(rows)} channels -> {out}")
 
+    if "--sync-names" in sys.argv:
+        sync_names(local, rows, "--dry-run" in sys.argv, arg("--tonesets"))
     if "--fill" not in sys.argv:
         return
     key_path = local / "channels.csv"
@@ -261,6 +270,144 @@ def main():
         print("  ambiguous (fill by hand from channels-seen.csv):", a)
     for m in missing:
         print("  not found:", m)
+
+
+STATE_POLICE = re.compile(r"state police|highway patrol|\bksp\b|\bwvsp\b|\bvsp\b|\boshp\b", re.I)  # worker.js STATE_POLICE_SYS
+
+
+def read_csv(path):
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        return list(csv.reader(f))
+
+
+def write_csv(path, table):
+    with path.open("w", newline="", encoding="utf-8") as f:
+        csv.writer(f, lineterminator="\n").writerows(table)
+
+
+def sync_names(local, rows, dry, tonesets):
+    """Copy ThinLine's current names into local/ by ref. Refs never change on a rename; names do.
+
+    channels.csv: a row with refs gets ThinLine's system name and talkgroup label (the old label is dropped
+    from also_matches; ThinLine's talkgroup name is added there when it differs). A system renamed in ThinLine
+    is renamed in the system column of channels-skipped.csv, systems.csv and departments.csv too. Text files
+    (LOCALRULES.md and so on) are only listed for a hand check. Rows without refs are left alone: run --fill.
+    """
+    by_ref = {(e["system_ref"], e["talkgroup_ref"]): e for e in rows}
+    sys_by_ref = {}
+    for e in rows:
+        sys_by_ref.setdefault(e["system_ref"], e["system"])
+    changes, sys_renames, conflicts = [], {}, []
+
+    def sync_table(path, label_col):
+        if not path.exists():
+            return
+        table = read_csv(path)
+        if not table:
+            return
+        head = table[0]
+        ix = {c: i for i, c in enumerate(head)}
+        if "system_ref" not in ix or "system" not in ix:
+            return
+        touched = False
+        for r in table[1:]:
+            while len(r) < len(head):
+                r.append("")
+            sref = r[ix["system_ref"]].strip()
+            tref = r[ix["talkgroup_ref"]].strip() if "talkgroup_ref" in ix else ""
+            new_sys = sys_by_ref.get(sref)
+            if new_sys and r[ix["system"]] != new_sys:
+                old = r[ix["system"]]
+                if sys_renames.get(old, new_sys) != new_sys:
+                    conflicts.append(f'"{old}" is ThinLine system [{sref}] "{new_sys}" and also "{sys_renames[old]}": rows left as they are')
+                    continue
+                sys_renames[old] = new_sys
+                changes.append(f"{path.name}: system [{sref}] {old} -> {new_sys}")
+                r[ix["system"]] = new_sys
+                touched = True
+            e = by_ref.get((sref, tref))
+            if label_col and e and e["label"] and r[ix[label_col]] != e["label"]:
+                old = r[ix[label_col]]
+                r[ix[label_col]] = e["label"]
+                if "also_matches" in ix:
+                    alts = [a.strip() for a in r[ix["also_matches"]].split(";") if a.strip() and norm(a) not in (norm(old), norm(e["label"]))]
+                    if e["name"] and norm(e["name"]) != norm(e["label"]) and norm(e["name"]) not in map(norm, alts):
+                        alts.insert(0, e["name"])
+                    r[ix["also_matches"]] = "; ".join(alts)
+                changes.append(f"{path.name}: {r[ix['system']]} [{sref}/{tref}] {old} -> {e['label']}")
+                touched = True
+        if touched and not dry:
+            write_csv(path, table)
+
+    sync_table(local / "channels.csv", "label")
+    sync_table(local / "channels-skipped.csv", "label")
+    # Name-keyed files: follow the system renames found above.
+    for name in ("systems.csv", "departments.csv", "channels-skipped.csv"):
+        path = local / name
+        if not path.exists() or not sys_renames:
+            continue
+        table = read_csv(path)
+        if not table or "system" not in table[0]:
+            continue
+        i = table[0].index("system")
+        n = 0
+        for r in table[1:]:
+            if len(r) > i and r[i] in sys_renames:
+                r[i] = sys_renames[r[i]]
+                n += 1
+        if n:
+            changes.append(f"{name}: {n} rows renamed to the new system names")
+            if not dry:
+                write_csv(path, table)
+    for old, new in sys_renames.items():
+        if STATE_POLICE.search(old) and not STATE_POLICE.search(new):
+            changes.append(f'WARNING: "{new}" lost the state police word the Worker uses for follow-up address traffic '
+                           "(state police, highway patrol, KSP, WVSP, VSP, OSHP)")
+    mentions = []
+    for f in sorted(local.glob("*.md")):
+        text = f.read_text(encoding="utf-8")
+        for old in sys_renames:
+            if old in text:
+                mentions.append(f'  {f.name} mentions "{old}"')
+    print(f"\nName sync{' (dry run, nothing written)' if dry else ''}: {len(changes)} changes")
+    for c in changes:
+        print("  " + c)
+    for c in conflicts:
+        print("  CONFLICT: " + c)
+    if mentions:
+        print("Old system names still in text files (edit by hand if they name the system):")
+        print("\n".join(mentions))
+    if tonesets:
+        check_tonesets(local, tonesets)
+
+
+def check_tonesets(local, src):
+    """departments.csv tone names that are not in a tools/tonesets.sql export, per system."""
+    path = local / "departments.csv"
+    if not path.exists():
+        return
+    have = {}
+    with open(src, newline="", encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            have.setdefault(norm(r.get("system")), set()).add(norm(r.get("tone_set")))
+    table = read_csv(path)
+    ix = {c: i for i, c in enumerate(table[0])}
+    if "tone_names" not in ix:
+        return
+    missing = []
+    for r in table[1:]:
+        if len(r) <= ix["tone_names"]:
+            continue
+        sysn = norm(r[ix["system"]])
+        if sysn not in have:
+            continue  # system not in the export: nothing to compare with
+        for t in [x.strip() for x in r[ix["tone_names"]].split(";") if x.strip()]:
+            if norm(t) not in have[sysn]:
+                missing.append(f"  {r[ix['system']]} / {r[ix['department']] if 'department' in ix else ''}: {t}")
+    print(f"\nTone names in departments.csv that ThinLine no longer has: {len(missing)}")
+    print("\n".join(missing) if missing else "  none")
+    if missing:
+        print("A renamed tone set has no ref to follow: put its new name in tone_names by hand (see the export).")
 
 
 if __name__ == "__main__":

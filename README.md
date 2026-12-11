@@ -43,7 +43,7 @@ Claude scheduled task ── scribe connector (MCP) ┘
 | `worker/` | The Cloudflare Worker (`worker.js`; `review.html` is inlined by `tools/build_worker.py`) |
 | `imageworker/` | Optional map image Worker |
 | `data/` | Built-in data: every US county with its FIPS and weather code (Census Bureau, public domain) |
-| `tools/` | Road builder (`fetch_roads.py`), road sound-alike matcher (`roadmatch.py`), point a distance along a road (`roadpoint.py`), channel ref filler (`fetch_channels.py`), TLR database exports (`tonesets.sql`, `talkgroups.sql`), railroad symbol list importer (`import_symbols.py`), state DOT mile points for KY, WV and OH (`fetch_milepoints.py`), pre-deploy config check for GitHub auto-deploy (`check_deploy.mjs`) |
+| `tools/` | Road builder (`fetch_roads.py`), road sound-alike matcher (`roadmatch.py`), point a distance along a road (`roadpoint.py`), channel ref filler and rename sync (`fetch_channels.py`), TLR database exports (`tonesets.sql`, `talkgroups.sql`), railroad symbol list importer (`import_symbols.py`), state DOT mile points for KY, WV and OH (`fetch_milepoints.py`), pre-deploy config check for GitHub auto-deploy (`check_deploy.mjs`) |
 | `tests/` | `node tests/run-all.mjs` runs the Worker tests against an in-memory D1 |
 
 ## Your responsibility
