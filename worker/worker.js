@@ -3578,6 +3578,20 @@ function headerChecks(text) {
   for (const m of loc.matchAll(/\b(\d+) block of\b/g)) if (Number(m[1]) % 100 !== 0) out.push(`"${m[1]} block": a block number always ends in 00 (LOCATION 3)`);
   return out;
 }
+// Body sentences that open with "A" or "An" (RULES.md WORDING, NO SENTENCE STARTS WITH "A" OR "AN"): the owner
+// finds them hard to read. Header, footer and UPDATE time prefixes are skipped. Advice only, like headerChecks.
+function wordingChecks(text) {
+  const lines = String(text || "").split("\n").slice(1);
+  const end = lines.findIndex((l) => /^Information is from\b/.test(l.trim()));
+  const out = [];
+  for (const raw of end >= 0 ? lines.slice(0, end) : lines) {
+    const line = raw.trim().replace(/^UPDATE \d{1,2}:\d{2}\s*[AP]M:\s*/i, "");
+    for (const s of line.split(/(?<=[.!?])\s+/)) {
+      if (/^(A|An)\s/.test(s)) out.push(`sentence starts with "${s.split(/\s+/)[0]}": "${s.slice(0, 70)}${s.length > 70 ? "..." : ""}" (WORDING: start with who or what is acting, "The caller reported...", "Crews requested...", "One person...", or fold it into the sentence before)`);
+    }
+  }
+  return out;
+}
 // A post whose map point is already coordinates (a mile marker, an intersection, a point along a road) is not
 // searched, so the map never named a town for it: ask the image Worker what is at that point instead. Returns a
 // note for the scribe (PLACE RULES 2b), or null when the lookup is not available.
@@ -4878,7 +4892,7 @@ async function postTool(name, a, env) {
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
     const noMap = scheduled ? mapHold(env, img) : null;
-    const checks = headerChecks(text);
+    const checks = [...headerChecks(text), ...wordingChecks(text)];
     return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}),
       ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
@@ -4941,7 +4955,7 @@ async function postTool(name, a, env) {
     }
     if (row.text !== cur.text || cur.state !== "published") await notifyPost(env, row, "updated", null, cur.text);
     else if (imageNotice) await notifyPost(env, row, "updated", imageNotice, cur.text);
-    const checks = headerChecks(text);
+    const checks = [...headerChecks(text), ...wordingChecks(text)];
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_supersede") {

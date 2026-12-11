@@ -28,4 +28,14 @@ const crash = "🚗 Vehicle Crash · I-64 westbound, MM 149 · Carter County, KY
 assert.equal(isOngoingText(crash + "\n\nUPDATE 6:51 PM: Morehead FD was asked to disregard, and a wrecker was requested."), true);
 assert.equal(isOngoingText(crash + "\n\nUPDATE 6:51 PM: The call was cancelled."), false);
 assert.equal(isOngoingText(crash + "\n\nUPDATE 7:20 PM: Crews cleared the scene, and the road remains closed."), false);
+// Body sentences that start with "A" or "An" are flagged (WORDING); header, footer and UPDATE prefixes are not.
+let wc = w.slice(w.indexOf("function wordingChecks")); wc = wc.slice(0, wc.indexOf("\n}\n") + 3);
+const wordingChecks = new Function(wc + "; return wordingChecks;")();
+const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.\n🎧 A footer line.";
+assert.equal(wordingChecks(crash + foot).length, 0);
+const bad = wordingChecks(crash + " A female was reported complaining of injuries.\n\nUPDATE 6:51 PM: A medical helicopter has been requested. The caller reported a car in a ditch." + foot);
+assert.equal(bad.length, 2);
+assert.match(bad[0], /"A": "A female/);
+assert.match(bad[1], /"A": "A medical helicopter/);
+assert.equal(wordingChecks(crash + " Crews requested a medical helicopter for an adult male." + foot).length, 0);
 console.log("header ok");
