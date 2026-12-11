@@ -3589,6 +3589,7 @@ const WORDING_SLIPS = [
   [/\b(?:vehicle versus|non-injury)\b/i, 'radio wording: "a crash involving a pedestrian", "a crash with no injuries" (LIMITED JARGON)'],
   [/\b(?:nothing showing|ground contact|radio traffic)\b/i, 'radio jargon: say it the way a neighbor would (LIMITED JARGON)'],
   [/\bcan cancel\b/i, 'filler: units told they can cancel never goes in a post (Updates 1)'],
+  [/\b(?:now|again|also|further) (?:reports?|reported|says|said|advises|advised)\b|\b(?:than )?first reported\b|\bthe unit\b/i, 'reports a change in reports: state what is true now ("Crews on scene report the fire is not under control."), rewrite the older line instead of "now", and "crews on scene" instead of "the unit" (STATE THE FACT, NOT THE CHANGE IN REPORTS)'],
   [/\binjuries (?:were|are) unknown\b/i, '"Injuries were unknown": leave it out; say injuries only when someone reports them or reports none'],
   [/\baccording to the caller\b/i, 'start with the source: "The caller reported..."'],
 ];

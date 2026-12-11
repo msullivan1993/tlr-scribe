@@ -42,6 +42,8 @@ assert.equal(wordingChecks(crash + " One of the drivers said no one was hurt. Cr
 assert.ok(wordingChecks(crash + " One female has unknown injuries." + foot).some((x) => /with unknown injuries/.test(x)));
 assert.ok(wordingChecks(crash + " Crews are treating one person with injuries." + foot).some((x) => /bare "injuries"/.test(x)));
 const radio = wordingChecks(crash + " Dispatch said both were out of the vehicles. Injuries were unknown.\n\nUPDATE 3:16 PM: The first engine is on scene.\n\nUPDATE 3:20 PM: Crews report nothing showing. Other units were told they can cancel." + foot);
+assert.ok(wordingChecks(crash + "\n\nUPDATE 2:37 PM: The unit now reports the fire is about half the size first reported." + foot).some((x) => /change in reports/.test(x)));
+assert.equal(wordingChecks(crash + "\n\nUPDATE 2:37 PM: The first unit on scene reports the fire is not under control." + foot).length, 0);
 for (const re of [/narrates the radio/, /Injuries were unknown/, /arrival alone/, /radio jargon/, /can cancel/]) assert.ok(radio.some((x) => re.test(x)), String(re));
 assert.equal(wordingChecks(crash + " Crews requested a medical helicopter for an adult male." + foot).length, 0);
 console.log("header ok");
