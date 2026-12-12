@@ -12,6 +12,7 @@ SETTINGS
 - AUTO_POST: off   (railroad drafts are never published; this setting can't be turned on for this profile)
 - DETECTOR_LINES: problems only   (all = a DETECTORS section in each terminal digest with every passing)
 - PASSING_DIGEST: on   (on = one daily "Passing trains" draft for trains that never touch a terminal; off = train records only)
+- DIGEST_LAYOUT: timeline   (timeline = every digest is one list in time order; sections = DEPARTURES / ARRIVALS / ... sections and passing blocks per train)
 - DIGESTS: terminal   (terminal = a digest per terminal plus a Passing trains digest per area; location = one digest per place listed under DIGEST LOCATIONS, holding its terminals and the trains passing on its subdivisions: RULES.md LOCATION DIGESTS)
 - TRAIN_TIMEOUT_HOURS: 8   (a train record with no traffic this long is ended)
 - BLOCKED_CROSSING_MINUTES: 10   (a crossing blocked longer than this is a crossing_incident)

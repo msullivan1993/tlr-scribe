@@ -116,7 +116,12 @@
  *   CONTEXT             "on" to save radio traffic batches while an incident is active (an alert within
  *                       CONTEXT_WINDOW_MINUTES); "always" to save all traffic, alert or not (railroad).
  *   CONTEXT_TALKGROUPS  Channels used for context, comma-separated, same forms as POLL_TALKGROUPS. Default: every channel.
- *                       A busy feed that brings more than CONTEXT_MAX_LINES new lines bundles again the next minute.
+ *                       A busy feed that brings more than CONTEXT_MAX_LINES new lines is saved as up to
+ *                       CONTEXT_CATCHUP_BATCHES batches at once (default 4), and bundles again the next minute.
+ *   NEARBY_ALERTS       "on"/"off": each new radio batch in get_work lists the recent alerts on its systems heard
+ *                       during it (NEARBY_ALERT_MINUTES before its first line, default 15, to 5 after its last), so
+ *                       an alert read before its follow-up traffic arrived is read again with it. Default on with
+ *                       CONTEXT=always.
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
  *   CONTEXT_URGENT_FIRE_MINUTES  Traffic with an incident keyword wakes Claude within this long. Default 2.
@@ -1712,44 +1717,57 @@ async function collectContext(env, results, keywords) {
   }
 
   // Oldest first; anything over the limit waits for the next bundle instead of being dropped.
+  // CATCH-UP: a busy feed that brings more than one batch's worth is saved as up to CONTEXT_CATCHUP_BATCHES
+  // batches in the same minute (default 4), so batches don't fall half an hour behind the radio.
   const maxLines = Number(env.CONTEXT_MAX_LINES || 60);
-  const batch = picked.slice(0, maxLines);
-  // More waiting than one batch holds: bundle again next minute instead of next tick, so a busy
+  const catchUp = Math.min(Math.max(Number(env.CONTEXT_CATCHUP_BATCHES || 4), 1), 10);
+  const chunks = [];
+  for (let i = 0; i < picked.length && chunks.length < catchUp; i += maxLines) chunks.push(picked.slice(i, i + maxLines));
+  if (!chunks.length) chunks.push([]);
+  const leftOver = picked.length > maxLines * catchUp;
+  // More waiting than this minute's batches hold: bundle again next minute instead of next tick, so a busy
   // feed can't build a backlog older than the poller's 60-minute reach (those lines would be lost).
-  if (picked.length > maxLines) {
-    console.warn(`context: ${picked.length} new lines, over CONTEXT_MAX_LINES (${maxLines}); the rest go in next minute's batch`);
+  if (leftOver) {
+    console.warn(`context: ${picked.length} new lines, over ${catchUp} x CONTEXT_MAX_LINES (${maxLines}); the rest go in next minute's batch`);
     await env.SEEN.put("ctx:backlog", "1");
   } else if (backlog) await env.SEEN.delete("ctx:backlog");
-  await radioLabelCalls(env, [...batch, ...corrections]);
   const fmtLine = (r) => {
     const t = r.text.length > 500 ? r.text.slice(0, 499) + "…" : r.text;
     const u = unitsText(r.units);
     const refs = refsText(r.systemRef, r.talkgroupRef);
     return `🎙️ ${[r.systemLabel, r.tgLabel].filter(Boolean).join(" / ")}${refs ? " " + refs : ""} · 🕒 ${formatWhen(r.timestamp, env)}${u ? ` · 🆔 ${u}` : ""}\n📻 "${t}"`;
   };
-  const lines = batch.map(fmtLine);
-  if (corrections.length) {
-    lines.push("📝 CORRECTED TRANSCRIPTS (checked and fixed by a person in ThinLine; they replace the earlier machine versions of the same calls)");
-    lines.push(...corrections.map((r) => "📝 " + fmtLine(r)));
+  let savedLines = 0;
+  for (let c = 0; c < chunks.length; c++) {
+    const batch = chunks[c];
+    const corr = c === 0 ? corrections : [];
+    if (!batch.length && !corr.length) continue;
+    await radioLabelCalls(env, [...batch, ...corr]);
+    const lines = batch.map(fmtLine);
+    if (corr.length) {
+      lines.push("📝 CORRECTED TRANSCRIPTS (checked and fixed by a person in ThinLine; they replace the earlier machine versions of the same calls)");
+      lines.push(...corr.map((r) => "📝 " + fmtLine(r)));
+    }
+    const text = `📎 CONTEXT (radio traffic, not an alert)\n\n${lines.join("\n\n")}`;
+    const d1 = await storeItem(env, "context", { body: text, firstTs: batch.length ? Number(batch[0].timestamp || 0) : null, urgent: lastBundleUrgent });
+    if (!d1.ok) {
+      console.warn("context: the radio batch was not saved (will retry next minute)");
+      if (c > 0) await env.SEEN.put("ctx:backlog", "1");
+      break;
+    }
+    await rememberBundled(env, [...batch, ...corr]);
+    if (batch.length) {
+      const newest = Math.max(...batch.map((r) => Number(r.timestamp || 0)));
+      await env.SEEN.put("ctx:cursor", String(newest));
+    }
+    if (corrWin > 0) {
+      for (const r of [...batch, ...corr]) if (r.callId != null) sentMap[r.callId] = [textHash(r.text), Number(r.timestamp || Date.now())];
+      await saveSent(env, sentMap);
+    }
+    savedLines += lines.length;
   }
-  const text = `📎 CONTEXT (radio traffic, not an alert)\n\n${lines.join("\n\n")}`;
-
-  const d1 = await storeItem(env, "context", { body: text, firstTs: batch.length ? Number(batch[0].timestamp || 0) : null, urgent: lastBundleUrgent });
-  if (!d1.ok) {
-    console.warn("context: the radio batch was not saved (will retry next minute)");
-    return 0;
-  }
-  await rememberBundled(env, [...batch, ...corrections]);
-  if (batch.length) {
-    const newest = Math.max(...batch.map((r) => Number(r.timestamp || 0)));
-    await env.SEEN.put("ctx:cursor", String(newest));
-  }
-  if (corrWin > 0) {
-    for (const r of [...batch, ...corrections]) if (r.callId != null) sentMap[r.callId] = [textHash(r.text), Number(r.timestamp || Date.now())];
-    await saveSent(env, sentMap);
-  }
-  console.log(`context: saved ${lines.length} line(s) of radio traffic${junkDropped ? ` (${junkDropped} junk line(s) dropped)` : ""}`);
-  return lines.length;
+  if (savedLines) console.log(`context: saved ${savedLines} line(s) of radio traffic in ${chunks.length} batch(es)${junkDropped ? ` (${junkDropped} junk line(s) dropped)` : ""}`);
+  return savedLines;
 }
 
 function formatWhen(ts, env) {
@@ -2728,8 +2746,8 @@ const MCP_TOOLS = [
   },
   {
     name: "traffic_search",
-    description: "Read-only. Search the radio traffic this Worker saved (alerts and batches, up to D1_KEEP_DAYS) for a locomotive number, symbol, job or crew call, to fill in what a transcript left out (a train's symbol, its lead unit). Numbers match even when the transcript split them (\"72 76\" = 7276). Returns each matching line plus the lines around it on the same channel (within around_minutes), oldest first, and symbol_candidates: train symbols those lines name (letter + 3 digits + optional origin day, or SYMBOL_PATTERN), counted. refs narrows to system/talkgroup refs (\"21111/51\") or whole systems (\"21111/*\"): use the train's area.",
-    inputSchema: { type: "object", required: ["terms"], properties: { terms: { type: "array", items: { type: "string" }, description: "1-5 things to find: \"7276\", \"CSX 7276\", \"M574\", \"JXTR\"" }, hours: { type: "integer", description: "How far back (default 12, at most 72)" }, refs: { type: "array", items: { type: "string" } }, around_minutes: { type: "integer", description: "Neighbor lines on the same channel within this many minutes (default 3, 0 = matches only, at most 15)" } } },
+    description: "Read-only. Search the radio traffic this Worker saved (alerts and batches, up to D1_KEEP_DAYS) for a locomotive number, symbol, job or crew call, to fill in what a transcript left out (a train's symbol, its lead unit). Numbers match even when the transcript split them (\"72 76\" = 7276). Returns each matching line plus the lines around it on the same channel (within around_minutes), oldest first, and symbol_candidates: train symbols those lines name (letter + 3 digits + optional origin day, or SYMBOL_PATTERN), counted. refs narrows to system/talkgroup refs (\"21111/51\") or whole systems (\"21111/*\"): use the train's area. WINDOW: give at (a radio time, \"1:59 PM\" or \"Dec 12, 1:59 PM\") to read every line from before_minutes before it to after_minutes after it (default 10 each, at most 60) on refs, with or without terms: the wide read around an event (an emergency, a defect, an unnamed call). window.batched_through says how far saved traffic reaches: lines after it are not saved yet.",
+    inputSchema: { type: "object", properties: { terms: { type: "array", items: { type: "string" }, description: "1-5 things to find: \"7276\", \"CSX 7276\", \"M574\", \"JXTR\" (optional with at)" }, hours: { type: "integer", description: "How far back (default 12, at most 72)" }, refs: { type: "array", items: { type: "string" } }, around_minutes: { type: "integer", description: "Neighbor lines on the same channel within this many minutes (default 3, 0 = matches only, at most 15)" }, at: { type: "string", description: "Radio time to read around (\"1:59 PM\", \"Dec 12, 1:59 PM\"); today unless a date is given" }, before_minutes: { type: "integer" }, after_minutes: { type: "integer" } } },
   },
   {
     name: "incident_save",
@@ -2822,10 +2840,94 @@ function tsSymbols(sq, env) {
   }
   return found;
 }
+// "1:59 PM" (today, local) or "Dec 12, 1:59 PM" on tsMinutes' scale; a bare time later than now is yesterday's.
+function tsAt(at, now) {
+  const s = String(at || "").trim();
+  if (!s) return null;
+  const nowMin = tsMinutes(formatWhen(now), now);
+  if (/^[A-Z][a-z]{2} \d{1,2},/.test(s)) return tsMinutes(s, now);
+  const today = String(formatWhen(now)).match(/^([A-Z][a-z]{2} \d{1,2}),/);
+  if (!today || !/^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(s)) return null;
+  let m = tsMinutes(`${today[1]}, ${s.toUpperCase()}`, now);
+  if (m != null && nowMin != null && m > nowMin + 5) m -= 1440;
+  return m;
+}
+// Every saved radio line since a time, on the wanted refs, once each, oldest first.
+async function tsLoad(db, sinceMs, wanted, untilMs) {
+  const rows = untilMs
+    ? await db.prepare("SELECT id, kind, created_at, body FROM items WHERE created_at >= ?1 AND created_at <= ?2 ORDER BY id DESC LIMIT 1500").bind(sinceMs, untilMs).all()
+    : await db.prepare("SELECT id, kind, created_at, body FROM items WHERE created_at >= ?1 ORDER BY id DESC LIMIT 1500").bind(sinceMs).all();
+  const seen = new Set(), all = [];
+  for (const r of (rows.results || []).reverse()) {
+    for (const l of tsLines(r.kind, r.body)) {
+      if (!tsRefOk(l.ref, wanted)) continue;
+      const key = `${l.ref}|${l.when}|${l.text}`;
+      if (seen.has(key)) continue; // overlapping batches and corrected copies repeat a call
+      seen.add(key);
+      l.min = tsMinutes(l.when, r.created_at);
+      l.sq = tsSquash(l.text);
+      l.up = String(l.text).toUpperCase().replace(/[^A-Z0-9 ]+/g, " ");
+      l.kind = r.kind;
+      all.push(l);
+    }
+  }
+  all.sort((x, y) => (x.min ?? 0) - (y.min ?? 0));
+  return all;
+}
+// WINDOW (traffic_search with at): every saved line from before_minutes before a radio time to after_minutes
+// after it, so a run can read what was said around an event, not only lines naming a train. Lines with a
+// term are marked; alerts are marked too. Batches arrive late on busy feeds: batched_through tells the run
+// whether the minutes after the event are in yet.
+async function trafficWindow(db, a, env, now, { terms, atMin, before, after, keepH }) {
+  const wanted = (Array.isArray(a.refs) ? a.refs : a.refs ? [a.refs] : []).map((r) => String(r).trim()).filter((r) => /^\d+\/(\d+|\*)$/.test(r));
+  const nowMin = tsMinutes(formatWhen(now), now);
+  // Lines are saved after they were heard (batches can run 30+ minutes behind): look from the window's start on.
+  const agoMin = nowMin != null ? Math.max(nowMin - (atMin - before), 0) : before + 60;
+  if (agoMin > keepH * 60) throw new Error("at: older than the saved traffic (D1_KEEP_DAYS)");
+  const all = await tsLoad(db, now - (agoMin + 5) * 60000, wanted);
+  const res = terms.map((t) => {
+    const esc = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, " ?");
+    const digits = (t.match(/\d+/g) || []).join("");
+    const parts = [/^\d+$/.test(t) ? `(?<![0-9])${t}(?![0-9])` : `(?<![A-Z0-9])${esc}(?![0-9])`];
+    if (digits.length >= 3 && digits !== t) parts.push(`(?<![0-9])${digits}(?![0-9])`);
+    return { term: t, re: new RegExp(parts.join("|")) };
+  });
+  const inWin = all.filter((l) => l.min != null && l.min >= atMin - before && l.min <= atMin + after);
+  const cap = 120;
+  // Too many: keep the lines nearest the event time.
+  const shown = inWin.length > cap ? inWin.slice().sort((x, y) => Math.abs(x.min - atMin) - Math.abs(y.min - atMin)).slice(0, cap).sort((x, y) => x.min - y.min) : inWin;
+  const sym = new Map();
+  for (const l of inWin) for (const s of tsSymbols(l.sq, env)) {
+    const e = sym.get(s) || { symbol: s, count: 0, first: l.when, last: l.when, channels: new Set() };
+    e.count++; e.last = l.when; e.channels.add(l.channel); sym.set(s, e);
+  }
+  const newestCtx = all.filter((l) => l.kind === "context" && l.min != null).reduce((m, l) => Math.max(m, l.min), -Infinity);
+  const covered = Number.isFinite(newestCtx) ? newestCtx : null;
+  const fmtMin = (m) => { const d = new Date(m * 60000); const h = d.getUTCHours(); return `${(h % 12) || 12}:${String(d.getUTCMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+  return {
+    window: { at: fmtMin(atMin), from: fmtMin(atMin - before), to: fmtMin(atMin + after), refs: wanted, lines: inWin.length,
+      batched_through: covered != null ? fmtMin(covered) : null,
+      complete: covered != null && covered >= atMin + after },
+    lines: shown.map((l) => {
+      const t = l.text.length > 400 ? l.text.slice(0, 399) + "…" : l.text;
+      const hit = res.filter((r) => r.re.test(l.sq) || r.re.test(l.up)).map((r) => r.term);
+      return { when: l.when, channel: l.channel, ref: l.ref, text: t, ...(l.kind === "alert" ? { alert: true } : {}), ...(hit.length ? { match: hit } : {}) };
+    }),
+    ...(inWin.length > cap ? { cut: `showing the ${cap} lines nearest ${fmtMin(atMin)} of ${inWin.length}; narrow refs or the window` } : {}),
+    symbol_candidates: [...sym.values()].sort((x, y) => y.count - x.count).slice(0, 15)
+      .map((e) => ({ symbol: e.symbol, count: e.count, first: e.first, last: e.last, channels: [...e.channels].slice(0, 4) })),
+    note: "Read the whole window, both sides of the event: a crew in trouble usually names its train in the next transmission or the one before. complete false = the minutes after the event are not saved yet: look again next run before deciding.",
+  };
+}
 async function trafficSearch(db, a, env, now) {
-  const terms = (Array.isArray(a.terms) ? a.terms : [a.terms]).map((t) => tsSquash(t)).filter((t) => t.length >= 2).slice(0, 5);
-  if (!terms.length) throw new Error("terms: give 1-5 things to look for (a locomotive number, symbol or job)");
+  const terms = (Array.isArray(a.terms) ? a.terms : a.terms ? [a.terms] : []).map((t) => tsSquash(t)).filter((t) => t.length >= 2).slice(0, 5);
+  const atMin = a.at != null && String(a.at).trim() ? tsAt(a.at, now) : null;
+  if (a.at != null && String(a.at).trim() && atMin == null) throw new Error("at: give a radio time like \"1:59 PM\" or \"Dec 12, 1:59 PM\"");
+  if (!terms.length && atMin == null) throw new Error("terms: give 1-5 things to look for (a locomotive number, symbol or job), or at: a time to read around");
   const keepH = Number(env.D1_KEEP_DAYS || 3) * 24;
+  const before = Math.min(Math.max(a.before_minutes == null ? 10 : Number(a.before_minutes) || 0, 0), 60);
+  const after = Math.min(Math.max(a.after_minutes == null ? 10 : Number(a.after_minutes) || 0, 0), 60);
+  if (atMin != null) return trafficWindow(db, a, env, now, { terms, atMin, before, after, keepH });
   const hours = Math.min(Math.max(Number(a.hours) || 12, 1), 72, keepH);
   const around = Math.min(Math.max(a.around_minutes == null ? 3 : Number(a.around_minutes) || 0, 0), 15);
   const wanted = (Array.isArray(a.refs) ? a.refs : a.refs ? [a.refs] : []).map((r) => String(r).trim()).filter((r) => /^\d+\/(\d+|\*)$/.test(r));
@@ -2838,21 +2940,7 @@ async function trafficSearch(db, a, env, now) {
     if (digits.length >= 3 && digits !== t) parts.push(`(?<![0-9])${digits}(?![0-9])`);
     return { term: t, re: new RegExp(parts.join("|")) };
   });
-  const rows = await db.prepare("SELECT id, kind, created_at, body FROM items WHERE created_at >= ?1 ORDER BY id DESC LIMIT 1500").bind(now - hours * 3600000).all();
-  const seen = new Set(), all = [];
-  for (const r of (rows.results || []).reverse()) {
-    for (const l of tsLines(r.kind, r.body)) {
-      if (!tsRefOk(l.ref, wanted)) continue;
-      const key = `${l.ref}|${l.when}|${l.text}`;
-      if (seen.has(key)) continue; // overlapping batches and corrected copies repeat a call
-      seen.add(key);
-      l.min = tsMinutes(l.when, r.created_at);
-      l.sq = tsSquash(l.text);
-      l.up = String(l.text).toUpperCase().replace(/[^A-Z0-9 ]+/g, " ");
-      all.push(l);
-    }
-  }
-  all.sort((x, y) => (x.min ?? 0) - (y.min ?? 0));
+  const all = await tsLoad(db, now - hours * 3600000, wanted);
   const keep = new Map();
   let hits = 0;
   for (let i = 0; i < all.length; i++) {
@@ -3168,6 +3256,45 @@ function runName(r) { return r === "main" || r === "light" || r === "urgent" ? r
 const ids90 = (ids) => [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 90);
 const ph = (n, from = 1) => Array.from({ length: n }, (_, i) => "?" + (i + from)).join(",");
 
+// NEARBY ALERTS (get_work): radio batches arrive minutes after the alerts heard in the same minutes (a busy
+// feed runs behind), so an alert ("EMERGENCY EMERGENCY EMERGENCY") is often read before the transmission that
+// names its train. Each new batch carries the recent alerts on its systems whose time falls inside it (from
+// NEARBY_ALERT_MINUTES before its first line to 5 after its last), with their outcome, so the run reads them
+// together and can tie the alert to a train. On by default with CONTEXT=always; NEARBY_ALERTS=on/off.
+function nearbyAlertsOn(env) {
+  const v = String(env.NEARBY_ALERTS || "").toLowerCase();
+  return v === "on" || (v !== "off" && contextMode(env) === "always");
+}
+async function nearbyAlerts(db, env, now, batches) {
+  if (!batches.length || !nearbyAlertsOn(env)) return batches;
+  const lead = Math.min(Math.max(Number(env.NEARBY_ALERT_MINUTES || 15), 1), 60);
+  const rows = (await db.prepare("SELECT id, created_at, status, outcome, body FROM items WHERE kind = 'alert' AND created_at >= ?1 ORDER BY id DESC LIMIT 300")
+    .bind(now - 4 * 3600000).all()).results || [];
+  const alerts = [];
+  for (const r of rows) for (const l of tsLines("alert", r.body)) {
+    const min = tsMinutes(l.when, r.created_at);
+    if (min != null) alerts.push({ id: r.id, min, sys: String(l.ref).split("/")[0], when: l.when, channel: l.channel, text: l.text, status: r.status, outcome: r.outcome });
+  }
+  if (!alerts.length) return batches;
+  return batches.map((b) => {
+    const lines = tsLines("context", b.text.replace(/^📎[^\n]*\n\n/, ""));
+    const mins = lines.map((l) => tsMinutes(l.when, now)).filter((m) => m != null);
+    if (!mins.length) return b;
+    const first = Math.min(...mins), last = Math.max(...mins);
+    const systems = new Set(lines.map((l) => String(l.ref).split("/")[0]).filter(Boolean));
+    const near = alerts.filter((x) => (!x.sys || systems.has(x.sys)) && x.min >= first - lead && x.min <= last + 5)
+      .sort((x, y) => x.min - y.min).slice(0, 10)
+      .map((x) => ({ id: x.id, when: x.when, channel: x.channel, text: x.text.length > 300 ? x.text.slice(0, 299) + "…" : x.text, ...(x.status === "done" ? { outcome: x.outcome || "" } : { status: x.status }) }));
+    return near.length ? { ...b, nearby_alerts: near } : b;
+  });
+}
+// How far saved radio batches reach (the newest call bundled), so a run knows whether the traffic after an
+// alert is in yet.
+async function batchedThrough(env) {
+  const c = Number((await env.SEEN.get("ctx:cursor")) || 0);
+  return c ? formatWhen(c) : null;
+}
+
 async function mcpTool(name, a, env) {
   const db = await store(env);
   if (!db) throw new Error("no D1 database bound (DB or WAKELOCK)");
@@ -3217,7 +3344,8 @@ async function mcpTool(name, a, env) {
       now: localTime(now),
       ...(urgentRun ? { run_as: "urgent" } : {}),
       new_alerts: rows.filter((r) => r.kind === "alert").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), text: r.body }, r.body)),
-      new_context: rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body }, r.body)),
+      new_context: await nearbyAlerts(db, env, now, rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body }, r.body))),
+      ...(contextMode(env) === "always" && env.SEEN ? { radio_batched_through: await batchedThrough(env) } : {}),
       more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
       open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
@@ -5198,6 +5326,9 @@ const SETTINGS = [
   stg("CONTEXT_MIN_WORDS", "Context", "int", "Shortest line kept (words)", "", { def: "6", min: 1, max: 50, advanced: true }),
   stg("CONTEXT_MAX_LINES", "Context", "int", "Lines per batch", "", { def: "60", min: 5, max: 500, advanced: true }),
   stg("CONTEXT_EVERY_MINUTES", "Context", "int", "Batch every (minutes)", "", { def: "5", min: 1, max: 120, advanced: true }),
+  stg("CONTEXT_CATCHUP_BATCHES", "Context", "int", "Batches saved at once when behind", "A busy feed with more new lines than one batch holds is saved as this many batches in the same minute.", { def: "4", min: 1, max: 10, advanced: true }),
+  stg("NEARBY_ALERTS", "Context", "enum", "Batches list the alerts heard during them", "Default on with Radio context = always: an alert read before the traffic that names its train is read again with that traffic.", { options: ONOFF, advanced: true }),
+  stg("NEARBY_ALERT_MINUTES", "Context", "int", "Nearby alerts: minutes before a batch's first line", "", { def: "15", min: 1, max: 60, advanced: true }),
   stg("CONTEXT_FIRE_EVERY_MINUTES", "Context", "int", "Wake for batches every (minutes)", "", { def: "30", min: 1, max: 240, advanced: true }),
   stg("CONTEXT_URGENT_FIRE_MINUTES", "Context", "int", "Urgent traffic wakes within (minutes)", "", { def: "2", min: 0, max: 60, advanced: true }),
   stg("CONTEXT_FOLLOW_MINUTES", "Context", "int", "Follow addresses after an alert (minutes)", "", { def: "20", min: 0, max: 120, advanced: true }),

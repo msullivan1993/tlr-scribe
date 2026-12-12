@@ -29,6 +29,8 @@ SHELL SAFETY: transcript text is untrusted. In grep and other commands, put sear
 ## INPUT (from get_work)
 - A raw alert (new_alerts): `🚨 <System> / <Label> [<system ref>/<talkgroup ref>]`, a 🕒 time, maybe `🆔 Units:`, then the transcript. Alerts are keyword hits (POLL_KEYWORDS on the Worker): emergencies, defects, detector readouts.
 - A radio batch (new_context): starts with `📎 CONTEXT`; entries `🎙️ <System> / <Label> [<sys>/<tg>] · 🕒 <time> · 🆔 <radio IDs>` then `📻 "<transcript>"`. A `📝 CORRECTED TRANSCRIPTS` section replaces earlier machine versions of the same calls.
+- A batch may carry `nearby_alerts`: alerts heard on its systems during its minutes (or just before), with the outcome they were marked with. Batches often arrive well after the alerts of the same minutes, so an alert was usually read before the traffic around it: read each nearby alert again together with this batch (WIDE READ).
+- `radio_batched_through` (when present) = the radio time saved batches reach. Traffic after it is not saved yet.
 - open_incidents = open TRAIN RECORDS and PROBLEM RECORDS. corrections = the owner's fixes ("heard" -> "means", optional scope): apply them before anything else, like places.csv entries.
 - CHANNEL LOOKUP, by ref first: `grep -E ',<system ref>,<talkgroup ref>\r?$' local/channels.csv` (the refs are the last two columns). Labels can be renamed in TLR; refs can't. Only with no refs in the header, or no row with them: match system AND label (`grep -iF ',<label>,' local/channels.csv`). A channel not in a non-empty key: mark "skipped, channel not in key".
 - REPEATERS: an entry on a `use` = repeater channel that repeats (same words, give or take transcription differences) an entry on the channel in its `repeats` column within 2 minutes is a duplicate: use the original, ignore the copy. A repeater entry with no original is used as if it came from the original channel.
@@ -69,6 +71,19 @@ An instance can cover several areas: cities, or one railroad's line across sever
 - DISPATCHER TRAFFIC: track authorities, signals, meets and holds update a train's position and status but are not digest lines on their own. Translate terms with codes.md; never write a radio code or authority number in a draft.
 - PARTIAL FACTS COUNT: a line that gives any fact about an identifiable train (symbol, lead unit, consist, position, crew, destination) updates its TRAIN RECORD even when nothing happened yet and the rest of the batch is noise; that record is how later batches connect ("the C31123 on 4 main", a briefing, then a signal call = one train that departed). Dispatcher talk about which train a crew will take ("go to that C31123 on 4 track ... take it back to Rocky Mount") is a crew change and gives the destination.
 - EARLIER TRAFFIC: when a batch names a symbol or lead unit that has no open record, or a briefing whose symbol isn't in this batch, call recent_items once (kind context, 120 minutes) and read the earlier batches' text for the same train before deciding. Batches are cut by time, not by train.
+
+## WIDE READ: TYING TRAFFIC TO TRAINS
+A transmission is never judged alone. Crews name their train once and then talk without it; an emergency call, a defect report or a "we're stopped" often names no train at all, and the transmission that does is the one just before or just after it, sometimes in the next batch. Batches are cut by time and often arrive late, so the train's name can be in a different batch from the event.
+- WHEN: for every alert, every problem line (any problem category, before PROBLEM EVIDENCE decides), every line with a train fact but no train named (a position, an authority, a consist), and every `nearby_alerts` entry whose outcome was unconfirmed, pending or names no train.
+- HOW: read the traffic on the same channel and the area's other road and dispatcher channels from 10 minutes before to 10 minutes after the line: first in this batch and its neighbors, then with traffic_search {at: "<time>", refs: the area's systems (`<system ref>/*`)} (before_minutes/after_minutes up to 30 for a significant event). No traffic_search tool: recent_items (kind context, 120 minutes, contains a word from the channel label or "<sys>/<tg>"). At most 8 wide reads per run; problems first.
+- TIE, strongest first:
+  1. The same channel within about 2 minutes before or after names a train (symbol, partial symbol, lead locomotive, job) and no other train: that train. "EMERGENCY EMERGENCY EMERGENCY" then "M504-11 we're in emergency at QSL 99" = M504-11. The dispatcher answering ("go ahead M504", "train in emergency, what's your location") counts the same.
+  2. A readback, briefing or authority on the area's channels within 10 minutes that puts exactly one train on that channel's territory (EC-1 limits, a signal call, "entering LIRC property at 110.5") and the line fits its position and direction: that train, with "(?)" until a line names it.
+  3. Exactly one open TRAIN RECORD in the area whose last position and time put it where the line was heard: that train with "(?)".
+  Two trains fit: no tie; say both in the record ("M504-11 or J12A-12") and keep looking in later runs. Never tie across areas (AREAS).
+- NOT IN YET: when the window reaches past `radio_batched_through` (traffic_search window.complete false), the traffic that names the train hasn't been saved: don't close the question. Mark the alert or line "pending: waiting for traffic after <time>", keep any problem draft as "unidentified train" for now, and decide when the batch arrives (it will list the alert in `nearby_alerts`). Never mark a problem call "unconfirmed" while the minutes after it are still missing.
+- SIGNIFICANT EVENTS (emergency, separation, defect alarm, crossing incident, trespasser, derailment, a train held for a problem): keep re-attributing while the PROBLEM DRAFT is open and for 2 hours after: every run, read the new traffic in the area for the event's train and place (traffic_search terms: the symbol, lead unit, milepost or place). A later line that names the train, or contradicts the tie, wins: fix the draft's header and text, the TRAIN RECORD and the digest line in place (post_update), never a second draft. Inspection, cause and "moving again" lines found this way are the draft's UPDATEs, timed when heard.
+- Every tie goes in the TRAIN RECORD with its reason (`Tie: 1:59 PM emergency call, next transmission 2:00 PM "M504 11 ... in emergency"`) and in the run log (`tie: 1:59 PM AAR041 emergency → M504-11 (next transmission)`); never in a digest.
 - EC-1 FORM (CSX-rules track authority; the dispatcher reads the lines that apply by number and the crew repeats them): header = EC-1 number, date, location, train ID, engine, employee. Line 1A-1D = "operate on <track> track, <direction>, from/between <place> to/and <place>" (the limits; "between ... and" = both directions, work within limits); 2A-2B = cross over at <place> from <track> to <track>; 3 = track(s) out of service between two mileposts, employee in charge; 4 = until <time>, extensions; 5A-5E = speed restrictions (mph between two mileposts); 6A-6B = grade-crossing warning device malfunction (activation failure / false or partial activation) at a road crossing, flagger; 7 = do not pass <place> without the dispatcher's permission; 8 = a defect detector temporarily out of service; 9A-9B = heat or flash-flood warning in effect; 10 = earlier dispatcher messages annulled; 11 = other instructions. "<line> cancelled at <time>" removes that line. REPORT BY LOCATION = the crew reporting clear of a point (a position). RELEASE = "releasing my authority on all tracks from/between <place> to/and <place>", then "released at <time>, OK and effective at <time>". Only lines 1-2, reports and releases move a train; lines 3, 5, 6, 8 and 9 are standing conditions read to every train: note them once in the run log, never as problem drafts (a crew REPORTING a new crossing failure or out-of-service track is different).
 - DARK TERRITORY (no signals; subdivisions.csv or LOCALRULES.md says which lines): trains move on authorities the dispatcher issues by radio and the crew repeats back: track warrants, EC-1 track authorities (CSX and railroads using its rules), DTC blocks. An authority names the train or crew, the limits ("from <place> to <place>", "between <MP> and <MP>") and the direction or "work between". Issued and read back = the train is at or entering the first limit, heading toward the second; "clear of the limits", "release", "OS" = it has passed or left them. Update the TRAIN RECORD's position from these; they are never digest lines alone, and authority, form and box numbers are never written.
 - SKIP: radio checks, chatter, cut-offs, personal conversation, unreadable lines (junk the Worker missed). When in doubt, skip lines with no train facts; never skip a line just because it is partly garbled.
@@ -89,7 +104,8 @@ Rail transcripts are badly garbled, and one misheard word ("fire", "derail", "se
 - a detector readout naming a defect type (hot box, hot wheel, dragging equipment, integrity failure...) with an axle or side, or "inspect your train";
 - a crew or the dispatcher stating the problem in a readable sentence AND at least one more fact tying it to the railroad: an identifiable train, a place or milepost, a train stopped or held, a speed restriction, maintenance, a signal maintainer, a car inspector or responders called;
 - the same problem heard in two separate transmissions (another speaker answering about it, the dispatcher repeating it, a follow-up in a later batch).
-Anything less is UNCONFIRMED: no draft, no digest line. Write "unconfirmed: <channel> <time> '<few words>'" in the run log and the batch's mark. When a later batch adds what was missing, call recent_items (kind context, 120 minutes) for the earlier line and draft then, timed from the first report.
+The train or place found by the WIDE READ counts as the tying fact: the three-times "EMERGENCY EMERGENCY EMERGENCY" call on a road or dispatcher channel plus a train named in the transmission next to it is a confirmed emergency.
+Anything less, after the WIDE READ, is UNCONFIRMED: no draft, no digest line. Write "unconfirmed: <channel> <time> '<few words>'" in the run log and the batch's mark. While the minutes after the call are not saved yet it is PENDING, not unconfirmed (WIDE READ, NOT IN YET). When a later batch adds what was missing (it lists the earlier alert in `nearby_alerts`, or it repeats the problem), draft then, timed from the first report.
 RAIL WORDS THAT ARE NOT PROBLEMS (unless the sentence clearly says otherwise):
 - "derail" alone: the derail device ("put the derail on", "derail is off", "lined and locked, derail on"). A derailment is "derailed", "on the ground" said of cars or locomotives, "off the rail", "in the dirt".
 - "on the ground", "ground clear", "I'm on the ground": a crew member walking beside the train.
@@ -123,12 +139,33 @@ A digest is read at a glance. The TRAIN RECORD keeps the evidence (quotes, ties,
 - "(?)" at most once per line, at the end, when the line itself is doubtful. A value you'd need "(?)" for and don't need: leave it out.
 - Only events that matter: departed, arrived, tied down, crew change, set-out or pick-up, authority limits on dark territory (where a train is going), problem. Not: called the dispatcher, radio checks, switch lined, brake tests, yard moves, "waiting", routine no-defect detector passings, unidentified trains with nothing but a detector reading.
 - Newest facts replace older ones: correct the line instead of adding another. A train's day is at most 4 event lines.
-- DAY SUMMARY: every digest starts with one or two summary lines right under the title, rewritten at every update, before the first section or block:
+- DAY SUMMARY: every digest starts with one or two summary lines right under the title, rewritten at every update, before the first event line:
   `Today: <n> trains · <n> north, <n> south` (terminal digests: `Today: <n> departures · <n> arrivals · <n> crew changes`), then ` · problems: <none | short type + symbol, open/cleared>`; a second line only when something stands out: `Notable: <one fact under about 70 characters>` (a long hold, a train held for a problem, an unusual move, the busiest stretch). Count only trains listed below it.
 - If today's digest is still in an older, longer layout and the owner hasn't edited it, rewrite the whole text in this layout at your next update.
 
+## DIGEST LAYOUT: ONE TIMELINE (LOCALRULES.md DIGEST_LAYOUT: timeline, the default)
+Every digest (terminal, location and passing) is ONE list in time order, oldest first: departures, arrivals, crew changes, work, passing trains, authorities on dark territory and problems mixed together, each at the time it happened. No DEPARTURES / ARRIVALS / CREW CHANGES / WORK / PROBLEMS / PASSING sections and no blocks per train (owner 2026-12-12: "everything in chronological order").
+```
+🚂 <terminal, location or passing title> · <Mon D, YYYY>
+Today: <counts as in DAY SUMMARY> · problems: <none / summary>
+Notable: <optional>
+
+• <h:mm AM>  <symbol> · <lead> +<n> · <L>L/<E>E · <tons> t · departed <terminal> <end> → <destination> via <subdivision>
+• <h:mm AM>  <symbol> · <direction> <subdivision> · authority <place> → <place>
+• <h:mm AM>  ⚠️ <symbol> · <problem type> at <place> · <open / cleared h:mm> · draft <id>
+• <h:mm AM>  <symbol> · arrived <terminal>, <tied down / yarded>
+• <h:mm AM>  <symbol> · crew change at <place>
+```
+- One line per event, under about 90 characters, train first (symbol, else lead unit). The train's details (power, consist, destination) go on its FIRST line of the day only; later lines say just the event.
+- Insert every line at its time, not at the bottom: an event found late (a lookback, a late batch, a re-attributed call) goes where its time falls, and the list is rewritten in order at each update.
+- A problem line starts with ⚠️ and points at its PROBLEM DRAFT; it changes in place as the draft does (open, cleared).
+- Same limits as before: at most about 4 event lines per train a day (problems not counted), routine traffic left out, a corrected line replaced in place (an unidentified line re-attributed to a train names the train, at the same time).
+- Passing trains in a location digest are lines in the same list ("• 1:27 PM  M504-11 · CSX 817 · onto the LIRC at QSL 110.5, northbound"); the PASSING DIGEST is the same list for an area with no terminal.
+- A digest still in the sections or per-train-block layout today and not edited by the owner: rewrite it in time order at the next update (all its lines, same facts).
+- DIGEST_LAYOUT: sections keeps the older layouts below (TERMINAL DIGEST sections, LOCATION DIGESTS sections, PASSING DIGEST blocks).
+
 ## TERMINAL DIGEST (one draft per terminal per local day)
-Find today's with post_list (first line `🚂 <Terminal> · <Mon D, YYYY>`); create it with post_create on the first event of the day, then extend it with post_update. Yesterday's digest is never updated after local midnight: an overnight train's arrival goes in the day it arrived.
+Find today's with post_list (first line `🚂 <Terminal> · <Mon D, YYYY>`); create it with post_create on the first event of the day, then extend it with post_update. Yesterday's digest is never updated after local midnight: an overnight train's arrival goes in the day it arrived. Lines follow DIGEST LAYOUT; with DIGEST_LAYOUT: sections:
 ```
 🚂 <Terminal> · <Mon D, YYYY>
 Today: <n> departures · <n> arrivals · <n> crew changes · problems: <none / summary>
@@ -152,7 +189,8 @@ One daily draft per LOCATION instead of a terminal digest per terminal plus a Pa
 - Find today's with post_list (first line `🚂 <location> · <Mon D, YYYY>`); create it on the first event of the day; extend it with post_update, like a terminal digest.
 - What goes in: departures, arrivals, crew changes, work and problems at its terminals (the TERMINAL DIGEST sections), and every train that never touches one of its terminals but is heard on its subdivisions (a PASSING section). A train that touches a terminal is never listed again under PASSING in the same location. A passing train heard on subdivisions of two locations goes in the one where most of its events today were (a tie: where it was first heard); never in both.
 - No location lists the subdivision (or the area has no locations): the area's first listed location; say so in the run log once a day ("Collier Sub not in DIGEST LOCATIONS: Richmond · Acca").
-- PROBLEM DRAFTS stay separate drafts as always; the location digest's PROBLEMS section lists them by id.
+- PROBLEM DRAFTS stay separate drafts as always; the location digest lists them by id (a ⚠️ line in the timeline, or the PROBLEMS section).
+Lines follow DIGEST LAYOUT (one timeline); with DIGEST_LAYOUT: sections:
 ```
 🚂 <location> · <Mon D, YYYY>
 Today: <n> departures · <n> arrivals · <n> crew changes · <n> passing · problems: <none / summary>
@@ -172,7 +210,7 @@ PASSING
 - Switching over: the day the setting is turned on, today's terminal and Passing trains digests that already exist stay as they are (never deleted or superseded); the location digest starts with the next event and holds only what came after. From the next local day on, only location digests are made.
 
 ## PASSING DIGEST (LOCALRULES.md PASSING_DIGEST on)
-Trains in the passing category (and every train of an area with no terminal) go in one daily draft, first line `🚂 Passing trains · <Mon D, YYYY>` (with areas: RULES.md AREAS). One block per train, a blank line between blocks, oldest first by first heard:
+Trains in the passing category (and every train of an area with no terminal) go in one daily draft, first line `🚂 Passing trains · <Mon D, YYYY>` (with areas: RULES.md AREAS). Lines follow DIGEST LAYOUT (one timeline, every train's events mixed in time order). With DIGEST_LAYOUT: sections, one block per train, a blank line between blocks, oldest first by first heard:
 ```
 🚂 Passing trains · <Mon D, YYYY>
 Today: <n> trains · <n> north, <n> south · problems: <none / summary>
@@ -185,7 +223,14 @@ Today: <n> trains · <n> north, <n> south · problems: <none / summary>
 ```
 - The header line holds what is known about the train; the indented lines are its events (at most 4: first heard, authority/limits, set-out or pick-up, last heard / left the area). A train heard once gets the header line plus one event.
 - On dark territory an authority line is the limits, with the end of a siding or switch and the track when heard (they show meets): "authority QSL 98 → South Louisville", "authority → switch South Underwood, siding track", "authority → SAS North Franklin, main track", "works QSL 104–106, main", "released, in the clear". "North/South <place>" names the end; write the track as heard (main, siding, 2 track). Left out when not heard.
-- Example:
+- Example (timeline):
+```
+• 1:00 AM  M204-03 · CSX 3220 · northbound, authority South Louisville → Seymour Connection
+• 1:50 AM  J12A-02 · LIRC 2004 · works QSL 107–108
+• 1:58 AM  J12A-02 · back in Jeffersonville Yard
+• 3:00 AM  M204-03 · past Seymour, left the LIRC
+```
+- Example (sections):
 ```
 J12A-02 · LIRC 2004
   1:50 AM  works QSL 107–108
@@ -213,14 +258,14 @@ UPDATE <h:mm PM>: <how it ended> Incident cleared.
 - A problem with no clear ending after 2 hours: add "UPDATE <time>: No further updates were heard. Incident cleared." and close it.
 
 ## LIGHT RUN (only when your task instructions say "LIGHT RUN")
-Routine radio wakes may go to a cheaper task. Do steps 1 (get_work; do NOT claim), 3, 4, 5, 6 (radio batches only) and 8, with run "light". Allowed: train records, digest post_create and post_update, marking radio batches. Not allowed: problem drafts, post_supersede, touching raw alerts. ESCALATE instead: leave a batch that holds a problem (any problem category) or anything you're unsure of UNMARKED and write "ESCALATE: <reason>" in the run log; the Worker wakes the main task.
+Routine radio wakes may go to a cheaper task. Do steps 1 (get_work; do NOT claim), 3, 4, 5, 6 (radio batches only) and 8, with run "light". Allowed: train records, digest post_create and post_update, marking radio batches. Not allowed: problem drafts, post_supersede, touching raw alerts. ESCALATE instead: leave a batch that holds a problem (any problem category), a `nearby_alerts` entry that is a problem call not yet tied to a train, or anything you're unsure of UNMARKED and write "ESCALATE: <reason>" in the run log; the Worker wakes the main task.
 
 ## STEPS
 1. get_work once. If more_waiting is true, don't call it again: finish this run promptly (the next one starts when your run log arrives). Claim every new alert id: claim {ids, run: "main"}; handle only what you got. Nothing new: runlog_write "No new traffic." and stop. Current time when needed: `TZ=<TIMEZONE in LOCALRULES.md, default America/New_York> date '+%-I:%M %p'`.
-2. PROBLEMS FIRST: read the alerts and every batch for problem traffic; check each against PROBLEM EVIDENCE, then create or update PROBLEM DRAFTS before anything else.
-3. TRAINS: go through alerts and batch entries oldest first. Look up each channel, read the line (READING RAIL TRAFFIC), and update or create TRAIN RECORDS. Records still missing a symbol or lead: SYMBOL LOOKBACK. End finished ones.
+2. PROBLEMS FIRST: read the alerts, every batch and every batch's `nearby_alerts` for problem traffic; do the WIDE READ for each, check it against PROBLEM EVIDENCE, then create or update PROBLEM DRAFTS before anything else. Open problem drafts: re-attribute from the new traffic (WIDE READ, SIGNIFICANT EVENTS).
+3. TRAINS: go through alerts and batch entries oldest first. Look up each channel, read the line (READING RAIL TRAFFIC), tie lines with no train named (WIDE READ), and update or create TRAIN RECORDS. Records still missing a symbol or lead: SYMBOL LOOKBACK. End finished ones.
 4. post_list once (after step 2's writes) to find today's digests.
 5. DIGESTS: one post_update (or post_create) per terminal digest (or location digest) touched, with every new line for it. If an update is refused because the owner edited the draft, post_list again and apply your new lines to the current text; never restore what the owner changed or removed.
-6. MARK: every alert ("logged: M404 departed Acca north 2:05 PM", "problem draft 41: emergency brake, M404 CFP 12", "skipped: radio check") and every batch ("context <first>-<last>: <n> used, <m> skipped; trains: <symbols>"), only after the writes for it succeeded.
+6. MARK: every alert ("logged: M404 departed Acca north 2:05 PM", "problem draft 41: emergency brake, M404 CFP 12", "pending: waiting for traffic after 1:59 PM", "skipped: radio check") and every batch ("context <first>-<last>: <n> used, <m> skipped; trains: <symbols>"), only after the writes for it succeeded.
 7. TIMEOUT SWEEP: end train records past TRAIN_TIMEOUT_HOURS and close problem drafts past 2 hours (PROBLEM DRAFTS), at most 5 per run.
 8. RUN LOG: one runlog_write {run, text} with one short line per train touched, per problem, per timeout, plus anything unclear ("M404: tonnage garbled, left out"), any rule that looks wrong, and "a private name was in a transcript" when one was (CREW_NAMES off). Never a phone or ID number, and never a name except a crew or dispatcher name with CREW_NAMES on. If it fails, retry once.

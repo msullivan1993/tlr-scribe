@@ -55,6 +55,10 @@ check(pair.length === 1 && /QSL ninety eight/.test(pair[0].body) && !/Q four oh 
 const whole = await run({ CONTEXT: "always", CONTEXT_TALKGROUPS: "51087/*" });
 check(whole.length === 1 && /Q four oh four/.test(whole[0].body) && !/QSL/.test(whole[0].body), "CONTEXT_TALKGROUPS 51087/* keeps that system only");
 
-// Over CONTEXT_MAX_LINES: the rest waits, and the next minute bundles again (no backlog).
+// Over CONTEXT_MAX_LINES: catch-up batches in the same minute (CONTEXT_CATCHUP_BATCHES, default 4).
 const over = await run({ CONTEXT: "always", CONTEXT_MAX_LINES: "2" });
-check(over.length === 1 && t.kv.get("ctx:backlog") === "1", "a batch over CONTEXT_MAX_LINES sets the backlog flag");
+check(over.length === 2 && !t.kv.get("ctx:backlog"), "3 lines with 2 per batch: two batches at once, no backlog");
+check(/Q four oh four/.test(over[0].body) && /QSL ninety eight/.test(over[1].body), "oldest lines in the first batch");
+// More than CATCHUP x MAX: the rest waits, and the next minute bundles again.
+const over1 = await run({ CONTEXT: "always", CONTEXT_MAX_LINES: "1", CONTEXT_CATCHUP_BATCHES: "2" });
+check(over1.length === 2 && t.kv.get("ctx:backlog") === "1", "over CATCHUP x MAX sets the backlog flag");
