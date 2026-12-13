@@ -64,6 +64,7 @@ post = a private draft for review · auto = a draft that may auto-post when AUTO
 - wires_trees_down: post    (storm mode rolls these into one post)
 - transformer_arcing: post
 - power_outage: post        (reported explosion or blown transformer with a wider outage: substation check, station on generator, several outage callers; always a draft, never auto-posted; storm mode rolls it into the roundup)
+- explosion: post           (explosion or boom reported by callers with no fire, gas, hazmat or outage known yet; always a draft, never auto-posted)
 - crash_injury: post        (try dry before auto: crashes auto-post only when dispatched with a location reference)
 - crash_fire_ems: post      (non-injury crashes that fire or EMS are sent to)
 - crash_law_only: skip      (unless the road is blocked or closed for a while)
