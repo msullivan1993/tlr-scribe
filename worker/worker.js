@@ -2884,7 +2884,10 @@ async function trafficWindow(db, a, env, now, { terms, atMin, before, after, kee
   // Lines are saved after they were heard (batches can run 30+ minutes behind): look from the window's start on.
   const agoMin = nowMin != null ? Math.max(nowMin - (atMin - before), 0) : before + 60;
   if (agoMin > keepH * 60) throw new Error("at: older than the saved traffic (D1_KEEP_DAYS)");
-  const all = await tsLoad(db, now - (agoMin + 5) * 60000, wanted);
+  // Bounded on both sides (batches are saved up to about an hour after the radio), so an old window is never
+  // crowded out by the newest rows.
+  const startMs = now - (agoMin + 5) * 60000, endMs = startMs + (before + after + 75) * 60000;
+  const all = await tsLoad(db, startMs, wanted, endMs < now ? endMs : undefined);
   const res = terms.map((t) => {
     const esc = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, " ?");
     const digits = (t.match(/\d+/g) || []).join("");
@@ -2901,8 +2904,10 @@ async function trafficWindow(db, a, env, now, { terms, atMin, before, after, kee
     const e = sym.get(s) || { symbol: s, count: 0, first: l.when, last: l.when, channels: new Set() };
     e.count++; e.last = l.when; e.channels.add(l.channel); sym.set(s, e);
   }
+  // How far saved batches reach: the newest call bundled (ctx:cursor), else the newest batch line loaded.
+  const cursor = env.SEEN ? Number((await env.SEEN.get("ctx:cursor")) || 0) : 0;
   const newestCtx = all.filter((l) => l.kind === "context" && l.min != null).reduce((m, l) => Math.max(m, l.min), -Infinity);
-  const covered = Number.isFinite(newestCtx) ? newestCtx : null;
+  const covered = cursor ? tsMinutes(formatWhen(cursor), now) : Number.isFinite(newestCtx) ? newestCtx : null;
   const fmtMin = (m) => { const d = new Date(m * 60000); const h = d.getUTCHours(); return `${(h % 12) || 12}:${String(d.getUTCMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
   return {
     window: { at: fmtMin(atMin), from: fmtMin(atMin - before), to: fmtMin(atMin + after), refs: wanted, lines: inWin.length,
