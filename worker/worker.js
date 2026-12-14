@@ -218,7 +218,7 @@
  *                       variant and link-comment use recorded, on the review page's 📊 tab and the post_stats connector
  *                       tool. Default on with Facebook (needs read_insights and pages_read_engagement). Read-only.
  *   INSIGHTS_EVERY_MINUTES (15), INSIGHTS_BATCH (8), INSIGHTS_DAYS (7)  How often due posts are read, how many per
- *                       check, and the age of a post's last read (every 3 h for 48 h, then daily until then).
+ *                       check, and the age of a post's last read (first at 45 min, every 2 h to 12 h, every 6 h to 48 h, then daily).
  *   D1_KEEP_DAYS        Days to keep alerts and batches. Default 3. CLEANUP_MINUTE: minute of the hour it runs (30).
  *   SYMBOL_PATTERN      Regex for train symbols the traffic_search connector tool lists besides the built-in letter +
  *                       3 digits + origin day ("M57409"), matched on joined-up text, e.g. "\\b(J1[0-9]A|JXTR|C3[0-9]A)\\b".
@@ -4645,7 +4645,7 @@ function prayerType(title) {
 // 📊 POST STATS (read-only): Facebook engagement for the posts this Worker published, so image variants and the
 // link-in-comment test can be compared. When a post publishes, its variant is recorded (image: map square, map tall,
 // banner, text card or none; link line moved to a comment or not). Every INSIGHTS_EVERY_MINUTES (15) up to
-// INSIGHTS_BATCH (8) due posts are read from the Graph API: every 3 h for the first 48 h, then daily, with a last read
+// INSIGHTS_BATCH (8) due posts are read from the Graph API: first at 45 min (Facebook shows 0 before that), every 2 h to 12 h, every 6 h to 48 h, then daily, with a last read
 // once a post is INSIGHTS_DAYS (7) old. Posts published before tracking (up to 30 days back) are read once and their
 // variant is inferred from the photo's shape and the live text. Needs read_insights + pages_read_engagement on the
 // Page token. On by default with Facebook (not Publer); INSIGHTS=off turns it off. Numbers only, no comment text.
@@ -4860,8 +4860,11 @@ async function insightsCheck(env, force) {
   const due = await db.prepare(`SELECT p.id, p.fb_id, p.text, p.published_at, s.image, s.link_comment, s.variant_src, s.checked_at, pp.page FROM posts p
       LEFT JOIN post_stats s ON s.post_id = p.id LEFT JOIN post_pages pp ON pp.post_id = p.id AND pp.fb_id = p.fb_id
       WHERE p.state = 'published' AND p.fb_id IS NOT NULL AND p.fb_id NOT LIKE 'publer:%' AND p.published_at > ?1
-        AND (s.checked_at IS NULL
-          OR (s.checked_at < p.published_at + ?2 AND ((?3 - p.published_at < 48 * ?4 AND s.checked_at < ?3 - 3 * ?4) OR (?3 - p.published_at >= 48 * ?4 AND s.checked_at < ?3 - 20 * ?4) OR ?3 - p.published_at >= ?2)))
+        AND p.published_at < ?3 - 0.75 * ?4
+        AND (s.checked_at IS NULL OR s.checked_at < p.published_at + 0.75 * ?4
+          OR (s.checked_at < p.published_at + ?2 AND ((?3 - p.published_at < 12 * ?4 AND s.checked_at < ?3 - 2 * ?4)
+            OR (?3 - p.published_at >= 12 * ?4 AND ?3 - p.published_at < 48 * ?4 AND s.checked_at < ?3 - 6 * ?4)
+            OR (?3 - p.published_at >= 48 * ?4 AND s.checked_at < ?3 - 20 * ?4) OR ?3 - p.published_at >= ?2)))
       ORDER BY (s.checked_at IS NULL) DESC, p.published_at DESC LIMIT ?5`)
     .bind(now - 30 * 24 * H, finalAge, now, H, batch).all();
   const bad = await insightsBad(env);

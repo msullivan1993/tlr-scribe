@@ -47,6 +47,12 @@ const pub = await api("publish", { id: 9, version: 1 });
 assert.equal(pub.state, "published", JSON.stringify(pub));
 let s9 = sq.prepare("SELECT * FROM post_stats WHERE post_id = 9").get();
 assert.equal(s9.image, "banner · attached"); assert.equal(s9.link_comment, 1); assert.equal(s9.variant_src, "recorded");
+// Not read before it is 45 minutes old (Facebook still shows 0 then).
+kv.delete("ins:last"); await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+assert.equal(sq.prepare("SELECT checked_at FROM post_stats WHERE post_id = 9").get().checked_at, null);
+sq.prepare("UPDATE posts SET published_at = published_at - 3600000 WHERE id = 9").run();
+sq.prepare("UPDATE post_stats SET published_at = published_at - 3600000 WHERE post_id = 9").run();
+kv.delete("ins:last");
 
 await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
 s9 = sq.prepare("SELECT * FROM post_stats WHERE post_id = 9").get();
