@@ -4415,11 +4415,29 @@ function contentHold(t) {
   if (AUTO_HOLD_LINK.test(t)) return "link or web address";
   return null;
 }
+// GUNFIRE (owner 2026-12-13): a "Shots Fired" or "Shooting" post is a draft until the radio says it is resolved. It may
+// auto-post only when its NEWEST line (the summary when it has no UPDATE line) says a person is in custody, detained,
+// arrested or located, or the scene is secure, and that line has no "possibly", "fled", "at large" or BOLO. Any
+// relationship, domestic, child or self-harm word keeps it a draft (the bot leaves those out; this catches a slip).
+const GUNFIRE_TYPE = /^\S+\s+(Shots Fired|Shooting)\s*(·|$)/u;
+const GUNFIRE_RESOLVED = /\b(in custody|taken into custody|(?:is|was|were|been|are|one|two|three|suspects?|shooter|subjects?|males?|females?|persons?|people) detained|under arrest|(?:was|were|been|is|are) (?:arrested|apprehended|located)|scene (?:is |was |has been )?(?:now )?secured?)\b/i;
+const GUNFIRE_UNRESOLVED = /\b(possibl[ey]|may be|might be|not (?:yet )?(?:in custody|secured?|located|detained)|no one (?:is )?in custody|fled|fleeing|at large|on the run|still (?:looking|searching|outstanding)|bolo|be on the lookout|lookout|direction of travel|ran from|took off|shelter in place|lockdown)\b/i;
+const GUNFIRE_PRIVATE = /\b(domestic\w*|boyfriend|girlfriend|husband|wife|ex[- ]?(?:wife|husband|boyfriend|girlfriend|partner)?\b|fianc[ée]e?|son|daughter|mother|father|stepson|stepdaughter|stepfather|stepmother|brother|sister|child|children|kids?|baby|infant|toddler|juveniles?|teen(?:ager)?s?|hurt (?:herself|himself|themselves)|harm (?:herself|himself|themselves)|kill (?:herself|himself|themselves)|choked|chok(?:e|ing)|strangl\w*)\b/i;
+function gunfireHold(t) {
+  if (!GUNFIRE_TYPE.test(t.split("\n")[0])) return null;
+  if (GUNFIRE_PRIVATE.test(t)) return "shots fired post with relationship, domestic, child or self-harm wording (always a draft)";
+  const body = t.split("\n").slice(1).map((x) => x.trim()).filter(Boolean);
+  const updates = body.filter((x) => isUpdateLine(x));
+  const newest = updates.length ? updates[updates.length - 1] : body[0] || "";
+  if (!GUNFIRE_RESOLVED.test(newest) || GUNFIRE_UNRESOLVED.test(newest)) return "shots fired post not resolved yet (needs a person in custody or the scene secure in the newest line)";
+  return null;
+}
 function autoPostHold(env, text, image = null) {
   const t = String(text || "").split(/\nInformation is from live scanner/)[0];
   const lines = imageLines(image);
   if (lines) { const h = contentHold(lines); if (h) return `${h} in the map image text`; }
   { const h = contentHold(t); if (h) return h; }
+  { const h = gunfireHold(t); if (h) return h; }
   const header = t.split("\n")[0].toLowerCase();
   for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
     if (header.includes(c)) return "draft-only county";
@@ -5024,6 +5042,9 @@ async function postTool(name, a, env) {
     // FIRE AND RESCUE: URGENT_AUTO_POST_DELAY_MINUTES (when set) replaces the delay for a structure fire,
     // entrapment, water rescue or explosion (the header's type), so those go out sooner. Never under 1 minute.
     if (scheduled && env.URGENT_AUTO_POST_DELAY_MINUTES && FAST_TYPE.test(text.split("\n")[0].split("·")[0])) mins = envNum(env, "URGENT_AUTO_POST_DELAY_MINUTES", mins);
+    // GUNFIRE: a resolved Shots Fired or Shooting post (someone in custody, scene secure) goes out at once (owner
+    // 2026-12-13: the risk the delay guards against is gone); still a scheduled auto-post the push links to, 1 minute out.
+    if (scheduled && GUNFIRE_TYPE.test(text.split("\n")[0]) && !gunfireHold(text.split(/\nInformation is from live scanner/)[0])) mins = 1;
     let held = scheduled ? autoPostHold(env, text, img) : null;
     // SAFETY: only a fresh incident may auto-post. An incident (or its first post) older than
     // AUTO_POST_MAX_AGE_MINUTES (default 60) stays a draft, so old drafts are never bulk-posted
@@ -5121,6 +5142,13 @@ async function postTool(name, a, env) {
       .bind(now, `pulled back: ${String(a.reason || "").slice(0, 300)}`, Number(a.id)).first();
     if (!r) throw new Error(`post ${a.id} is not a scheduled auto-post (it may already be published)`);
     await savePostVersion(db, r.id, r.version, "bot", r.text, `pulled back: ${a.reason || ""}`);
+    // The owner hears about every pull back (a suspect at large, a confirmation that was wrong): it is a post they expected.
+    try {
+      const header = String(r.text || "").split("\n")[0], link = postLink(env, r.id), why = `Pulled back to a draft: ${String(a.reason || "").slice(0, 300)}`;
+      if (env.PUSHOVER_TOKEN && env.PUSHOVER_USER) await sendPushover(env, `↩️ ${header}`.slice(0, 100), why, Number(env.PUSHOVER_PULLBACK_PRIORITY ?? 0), link ? { url: link, title: "Open this draft" } : null);
+      const hook = env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
+      if (hook) await sendDiscord(env, `↩️ Pulled back: ${header}`, why, 0xe67e22, hook, link);
+    } catch (e) { console.warn("pull back notice failed", String(e)); }
     return { id: r.id, state: r.state, version: r.version };
   }
   throw new Error(`unknown tool ${name}`);
@@ -5279,6 +5307,7 @@ const SETTINGS = [
   stg("PUSHOVER_PRIORITY", "Notices", "int", "Pushover priority: drafts", "-2 to 2.", { def: "0", min: -2, max: 2, advanced: true }),
   stg("PUSHOVER_LIVE_EDIT_PRIORITY", "Notices", "int", "Pushover priority: bot edits to live posts", "", { def: "0", min: -2, max: 2, advanced: true }),
   stg("PUSHOVER_AUTO_PRIORITY", "Notices", "int", "Pushover priority: auto-posts", "", { def: "0", min: -2, max: 2, advanced: true }),
+  stg("PUSHOVER_PULLBACK_PRIORITY", "Notices", "int", "Pushover priority: auto-posts pulled back", "", { def: "0", min: -2, max: 2, advanced: true }),
   stg("PUSHOVER_URGENT_PRIORITY", "Notices", "int", "Pushover priority: urgent", "", { def: "1", min: -2, max: 2, advanced: true }),
   stg("NOTIFY_UPDATES", "Notices", "enum", "Notices for updates", "off skips Discord notices for draft and live-post updates.", { def: "on", options: ONOFF }),
   stg("NOTIFY_URGENT_TYPES", "Notices", "regex", "Urgent types (regex)", "", { advanced: true }),

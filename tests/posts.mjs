@@ -158,9 +158,37 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
     const r = await mcp("post_create", { text: bad, auto_post_minutes: 10 });
     if (r.state !== "draft" || !/accidental/.test(r.held || "")) throw new Error("accidental shooting not held: " + bad + " " + JSON.stringify(r));
   }
-  const ok = await mcp("post_create", { text: "🚓 Shooting · Q\n\nAn adult male was reported with a gunshot wound.", auto_post_minutes: 10 });
+  const ok = await mcp("post_create", { text: "🚓 Shooting · Q\n\nOne adult male has a gunshot wound.\n\nUPDATE 8:07 PM: The scene is secure, and one person is in custody.", auto_post_minutes: 10 });
   if (ok.state !== "scheduled") throw new Error("plain shooting held: " + JSON.stringify(ok));
   console.log("accidental hold ok");
+}
+
+// Shots Fired and Shooting posts auto-post only once resolved (custody, detained, scene secure in the newest line),
+// at once (1 minute), and never with relationship, domestic, child or self-harm wording (owner 2026-12-13).
+{
+  const head = "🚓 Shots Fired · 800 block of Test Road · Q\n\nThe sheriff's office responded to a report of an armed male at a residence. Shots were reportedly fired.";
+  const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";
+  for (const bad of [head, head + "\n\nUPDATE 8:00 PM: Deputies are on scene.",
+    head + "\n\nUPDATE 8:00 PM: One male is possibly in custody.",
+    head + "\n\nUPDATE 8:00 PM: One person is in custody.\n\nUPDATE 8:10 PM: A second suspect fled on foot, and deputies issued a BOLO.",
+    head + "\n\nUPDATE 8:00 PM: The scene is secure, and the shooter is still at large."]) {
+    const r = await mcp("post_create", { text: bad + foot, auto_post_minutes: 10 });
+    if (r.state !== "draft" || !/not resolved/.test(r.held || "")) throw new Error("unresolved shots fired not held: " + bad + " " + JSON.stringify(r));
+  }
+  for (const bad of [head.replace("an armed male", "an armed male and his girlfriend") + "\n\nUPDATE 8:07 PM: One person is in custody.",
+    "🚓 Shots Fired · Q\n\nDeputies responded to a domestic with shots fired.\n\nUPDATE 8:07 PM: The scene is secure.",
+    "🚓 Shooting · Q\n\nOne juvenile male has a gunshot wound.\n\nUPDATE 8:07 PM: One person is in custody."]) {
+    const r = await mcp("post_create", { text: bad + foot, auto_post_minutes: 10 });
+    if (r.state !== "draft" || !/relationship/.test(r.held || "")) throw new Error("private shots fired not held: " + bad + " " + JSON.stringify(r));
+  }
+  for (const good of [head + "\n\nUPDATE 8:07 PM: The scene is secure, and one person is in custody.",
+    head + "\n\nUPDATE 8:07 PM: One male was detained.", head + "\n\nUPDATE 8:07 PM: The suspect was arrested."]) {
+    const r = await mcp("post_create", { text: good + foot, auto_post_minutes: 10 });
+    if (r.state !== "scheduled") throw new Error("resolved shots fired held: " + good + " " + JSON.stringify(r));
+    const mins = (await mcp("post_list", {})).posts.find((p) => p.id === r.id);
+    if (!mins || !mins.auto_post_at) throw new Error("no auto_post_at: " + JSON.stringify(r));
+  }
+  console.log("gunfire resolution gate ok");
 }
 
 // Live-post limits over several bot edits: a phone notice for each, at most LIVE_EDIT_MAX_PER_HOUR an hour,
