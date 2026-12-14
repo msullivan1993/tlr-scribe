@@ -55,7 +55,7 @@ assert.equal(s9.comments, 4, "the Page's own link comment is not counted"); asse
 assert.equal(s9.earnings, null); assert.equal(s9.image, "banner · attached", "recorded variant kept");
 const s1 = sq.prepare("SELECT * FROM post_stats WHERE post_id = 1").get();
 assert.equal(s1.image, "map tall"); assert.equal(s1.link_comment, 0); assert.equal(s1.variant_src, "inferred"); assert.equal(s1.comments, 2);
-assert.ok(JSON.parse(kv.get("ins:bad2")).content_monetization_earnings, "rejected metric remembered");
+assert.ok(JSON.parse(kv.get("ins:bad3")).content_monetization_earnings, "rejected metric remembered");
 
 // Second check right away: nothing is due (read under 3 h ago), and the rejected metric isn't asked again.
 const before = calls.length; kv.delete("ins:last");
@@ -74,7 +74,7 @@ assert.deepEqual(out.summary.map((g) => g.group).sort(), ["banner · attached", 
 assert.equal(out.summary.find((g) => g.group === "banner · attached").link_clicks_per_100_reached, 2);
 console.log("insights ok", JSON.stringify(out.summary));
 // An empty insights answer is reported on the post, not left as silent blanks.
-sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad2");
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad3");
 const of2 = globalThis.fetch;
 globalThis.fetch = async (u, init) => String(u).includes("/insights") ? new Response(JSON.stringify({ data: [] })) : of2(u, init);
 await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
@@ -82,7 +82,7 @@ const e9 = sq.prepare("SELECT error, reactions FROM post_stats WHERE post_id = 9
 assert.match(e9.error, /no views\/reach: \{"data":\[\]\}/); assert.equal(e9.reactions, 50);
 console.log("empty insights reported");
 // Facebook refuses the "media view" names: the older impressions metrics are read in their place, and why is kept.
-sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad2");
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad3");
 globalThis.fetch = async (u, init) => { const s = String(u);
   if (!s.includes("/insights")) return of2(u, init);
   const m = new URL(s).searchParams.get("metric").split(",");
@@ -100,7 +100,7 @@ f9 = sq.prepare("SELECT views, reach FROM post_stats WHERE post_id = 9").get();
 assert.equal(f9.reach, 1100);
 console.log("fallback metrics ok");
 // Earnings come in cents.
-sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad2");
+sq.prepare("UPDATE post_stats SET checked_at = 1 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad3");
 globalThis.fetch = async (u, init) => { const s = String(u);
   if (!s.includes("/insights")) return of2(u, init);
   const m = new URL(s).searchParams.get("metric").split(",");
@@ -124,3 +124,19 @@ globalThis.fetch = async (u, init) => { const s = String(u);
 await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
 assert.equal(sq.prepare("SELECT earnings FROM post_stats WHERE post_id = 9").get().earnings, 2.56);
 console.log("object earnings ok");
+// A rate limit pauses the check, keeps the saved numbers, and never sets a metric aside.
+sq.prepare("UPDATE post_stats SET checked_at = 1, views = 77, reach = 55 WHERE post_id = 9").run(); kv.delete("ins:last"); kv.delete("ins:bad3"); kv.delete("ins:pause");
+globalThis.fetch = async (u, init) => { const s = String(u);
+  if (!s.includes("/insights")) return of2(u, init);
+  if (s.includes("post_media_view")) return new Response(JSON.stringify({ error: { code: 4, message: "Page Insights is temporarily rate limited. Please try again later." } }), { status: 429 });
+  const m = new URL(s).searchParams.get("metric");
+  return new Response(JSON.stringify({ data: [{ name: m, period: "lifetime", values: [{ value: 3 }] }] })); };
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+const r9 = sq.prepare("SELECT views, reach, checked_at FROM post_stats WHERE post_id = 9").get();
+assert.equal(r9.views, 77); assert.equal(r9.reach, 55); assert.equal(r9.checked_at, 1, "stays due");
+assert.ok(Number(kv.get("ins:pause")) > Date.now());
+assert.ok(!JSON.parse(kv.get("ins:bad3") || "{}").post_media_view, "rate limit doesn't set the metric aside");
+kv.delete("ins:last"); const c0 = calls.length;
+await W.scheduled({}, env, { waitUntil: (p) => p }); await new Promise((r) => setTimeout(r, 300));
+assert.equal(calls.slice(c0).filter((u) => u.includes("/insights")).length, 0, "paused");
+console.log("rate limit pause ok");

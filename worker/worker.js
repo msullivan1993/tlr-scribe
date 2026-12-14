@@ -4723,7 +4723,7 @@ function moneyOf(v) {
   return null;
 }
 async function insightsBad(env) {
-  const m = safeParse((env.SEEN && (await env.SEEN.get("ins:bad2"))) || "{}") || {};
+  const m = safeParse((env.SEEN && (await env.SEEN.get("ins:bad3"))) || "{}") || {};
   const now = Date.now();
   for (const k of Object.keys(m)) if (k !== "__why" && now - m[k] > 7 * 86400000) { delete m[k]; if (m.__why) delete m.__why[k]; }
   return m;
@@ -4738,6 +4738,9 @@ async function readInsights(env, fbId, bad, page = null) {
   const take = (d) => { if (!out.__raw) Object.defineProperty(out, "__raw", { value: JSON.stringify(d).slice(0, 300) }); for (const x of d.data || []) { const v = (x.values || []).slice(-1)[0]; if (v) { const k = Object.keys(INSIGHT_FALLBACK).find((n) => INSIGHT_FALLBACK[n] === x.name) || x.name; if (out[k] == null) out[k] = v.value; } } };
   if (!want.length) return out;
   const isBad = (e) => /metric/i.test(String(e.message || e)) && /#100|invalid|valid/i.test(String(e.message || e));
+  // Rate limits and Facebook's own failures (429, 5xx, "temporarily", "unknown error") are not the metric's fault:
+  // they stop this check and the post is read again later, never set aside (that blanked views/reach for a week).
+  const transient = (e) => e.status === 429 || e.status >= 500 || e.unsure || /rate limit|temporarily|unknown error|#4\b|#17\b|#32\b|#613\b/i.test(String(e.message || e));
   // Always one metric per call: asked together with the older metrics, Facebook drops or refuses the "media view"
   // ones (probe on the TSN Page, 2026-12-10: each works alone on v24-v26), which left views and reach blank.
   // One at a time. A metric refused for another reason (say, earnings on a page outside Content Monetization) is
@@ -4746,7 +4749,7 @@ async function readInsights(env, fbId, bad, page = null) {
   for (const m of want) {
     if (bad[m]) continue;
     try { take(await fbCall(env, `${fbId}/insights`, { metric: m, period: "lifetime" }, "GET", page)); }
-    catch (e) { if (isBad(e)) { bad[m] = Date.now(); why[m] = String(e.message || e).slice(0, 160); } else errs[m] = e; }
+    catch (e) { if (transient(e)) { e.transient = true; throw e; } if (isBad(e)) { bad[m] = Date.now(); why[m] = String(e.message || e).slice(0, 160); } else errs[m] = e; }
   }
   const failed = Object.keys(errs);
   if (failed.length && failed.length === want.filter((m) => !bad[m]).length) throw errs[failed[0]];
@@ -4756,7 +4759,7 @@ async function readInsights(env, fbId, bad, page = null) {
     const f = INSIGHT_FALLBACK[m];
     if (!bad[m] || bad[f] || want.includes(f) || out[m] != null) continue;
     try { take(await fbCall(env, `${fbId}/insights`, { metric: f, period: "lifetime" }, "GET", page)); }
-    catch (e) { bad[f] = Date.now(); why[f] = String(e.message || e).slice(0, 160); }
+    catch (e) { if (transient(e)) { e.transient = true; throw e; } bad[f] = Date.now(); why[f] = String(e.message || e).slice(0, 160); }
   }
   return out;
 }
@@ -4766,7 +4769,8 @@ async function statsFetchPost(env, db, row, bad) {
   try {
     const post = await fbCall(env, row.fb_id, { fields: "message,shares,comments.limit(0).summary(true),reactions.limit(0).summary(true),attachments{media,media_type,type}" }, "GET", page);
     let ins = {}, insErr = null;
-    try { ins = await readInsights(env, row.fb_id, bad, page); } catch (e) { insErr = String(e.message || e).slice(0, 200); }
+    try { ins = await readInsights(env, row.fb_id, bad, page); }
+    catch (e) { if (e.transient) return { ok: false, transient: true, err: String(e.message || e).slice(0, 200) }; insErr = String(e.message || e).slice(0, 200); }
     if (!insErr && ins.post_media_view == null && ins.post_total_media_view_unique == null) insErr = `insights gave no views/reach: ${ins.__raw || "nothing asked (all metrics skipped)"}`.slice(0, 300);
     const byType = ins.post_clicks_by_type && typeof ins.post_clicks_by_type === "object" ? ins.post_clicks_by_type : {};
     const linkClicks = byType["link clicks"] != null ? Number(byType["link clicks"]) : null;
@@ -4782,8 +4786,8 @@ async function statsFetchPost(env, db, row, bad) {
     const num = (x) => (x == null || !Number.isFinite(Number(x)) ? null : Number(x));
     await db.prepare(`INSERT INTO post_stats (post_id, fb_id, published_at, image, link_comment, variant_src, views, reach, clicks, link_clicks, reactions, comments, shares, earnings, raw, checked_at, checks, error)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, ?17)
-      ON CONFLICT(post_id) DO UPDATE SET fb_id = ?2, published_at = ?3, image = ?4, link_comment = ?5, variant_src = ?6, views = ?7, reach = ?8, clicks = ?9,
-        link_clicks = ?10, reactions = ?11, comments = ?12, shares = ?13, earnings = ?14, raw = ?15, checked_at = ?16, checks = post_stats.checks + 1, error = ?17`)
+      ON CONFLICT(post_id) DO UPDATE SET fb_id = ?2, published_at = ?3, image = ?4, link_comment = ?5, variant_src = ?6, views = COALESCE(?7, post_stats.views), reach = COALESCE(?8, post_stats.reach), clicks = COALESCE(?9, post_stats.clicks),
+        link_clicks = COALESCE(?10, post_stats.link_clicks), reactions = ?11, comments = ?12, shares = ?13, earnings = COALESCE(?14, post_stats.earnings), raw = ?15, checked_at = ?16, checks = post_stats.checks + 1, error = ?17`)
       .bind(row.id, row.fb_id, row.published_at, image, link, src, num(ins.post_media_view), num(ins.post_total_media_view_unique), clicks, linkClicks,
         reactions, comments, shares, earningsOf(earnRaw), JSON.stringify(ins).slice(0, 2000), now, insErr).run();
     return { ok: true, insErr };
@@ -4832,6 +4836,8 @@ async function insightsCheck(env, force) {
   const every = Number(env.INSIGHTS_EVERY_MINUTES || 15) * 60000;
   const last = Number((await env.SEEN.get("ins:last")) || 0);
   if (!force && Date.now() - last < every) return null;
+  const pausedTill = Number((await env.SEEN.get("ins:pause")) || 0);
+  if (!force && Date.now() < pausedTill) return null;
   await env.SEEN.put("ins:last", String(Date.now()));
   const db = await statsDb(env);
   await postsDb(env);
@@ -4841,10 +4847,10 @@ async function insightsCheck(env, force) {
     await env.SEEN.put("ins:cents", String(Date.now()));
   }
   // One-time: re-read posts saved with blank views/reach (before the one-metric-per-call fix), newest first.
-  if (!(await env.SEEN.get("ins:mv3"))) {
+  if (!(await env.SEEN.get("ins:mv4"))) {
     // Also re-reads earnings saved in cents (an object-shaped value missed the cents conversion).
-    await db.prepare("UPDATE post_stats SET checked_at = 1 WHERE checked_at IS NOT NULL AND (views IS NULL OR earnings >= 1)").run();
-    await env.SEEN.put("ins:mv3", String(Date.now()));
+    await db.prepare("UPDATE post_stats SET checked_at = 1 WHERE checked_at IS NOT NULL AND (views IS NULL OR earnings IS NULL)").run();
+    await env.SEEN.put("ins:mv4", String(Date.now()));
   }
   const now = Date.now(), H = 3600000;
   const finalAge = Number(env.INSIGHTS_DAYS || 7) * 24 * H;
@@ -4859,16 +4865,23 @@ async function insightsCheck(env, force) {
       ORDER BY (s.checked_at IS NULL) DESC, p.published_at DESC LIMIT ?5`)
     .bind(now - 30 * 24 * H, finalAge, now, H, batch).all();
   const bad = await insightsBad(env);
-  let n = 0, errors = 0, lastErr = null, insErr = null;
+  let n = 0, errors = 0, lastErr = null, insErr = null, paused = null;
   for (const r of due.results || []) {
     const res = await statsFetchPost(env, db, r, bad);
+    if (res.transient) {
+      // Rate limited: wait an hour (INSIGHTS_PAUSE_MINUTES) before asking again; this post stays due.
+      paused = Date.now() + Number(env.INSIGHTS_PAUSE_MINUTES || 60) * 60000;
+      await env.SEEN.put("ins:pause", String(paused));
+      lastErr = `${res.err} (paused until ${localTime(paused)})`; errors++;
+      break;
+    }
     n++;
     if (!res.ok) { errors++; lastErr = res.err; }
     if (res.insErr) insErr = res.insErr;
   }
-  await env.SEEN.put("ins:bad2", JSON.stringify(bad));
+  await env.SEEN.put("ins:bad3", JSON.stringify(bad));
   const st = { at: now, read: n, errors, error: lastErr || insErr || null, skipped_metrics: Object.keys(bad).filter((k) => k !== "__why").map((k) => (bad.__why && bad.__why[k] ? `${k} (${bad.__why[k]})` : k)) };
-  if (n || force) await env.SEEN.put("ins:status", JSON.stringify(st));
+  if (n || force || paused) await env.SEEN.put("ins:status", JSON.stringify(st));
   return st;
 }
 const STAT_COLS = ["views", "reach", "reactions", "comments", "shares", "clicks", "link_clicks", "earnings"];
