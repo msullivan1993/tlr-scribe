@@ -41,6 +41,8 @@ assert.ok(bad.some((x) => /bare "injuries"/.test(x)));
 assert.equal(wordingChecks(crash + " One of the drivers said no one was hurt. Crews report the driver is not injured. One female is complaining of a neck injury. Crews are checking one female with unknown injuries. Crews report no injuries." + foot).length, 0);
 assert.ok(wordingChecks(crash + " One female has unknown injuries." + foot).some((x) => /with unknown injuries/.test(x)));
 assert.ok(wordingChecks(crash + " Crews are treating one person with injuries." + foot).some((x) => /bare "injuries"/.test(x)));
+assert.ok(wordingChecks(crash + " The home is full of smoke and everyone is being gotten out." + foot).some((x) => /RADIO WORDS INTO PLAIN ENGLISH/.test(x)));
+assert.equal(wordingChecks(crash + " The caller reported the home is full of smoke and everyone is getting out. Everyone is out of the residence." + foot).length, 0);
 const radio = wordingChecks(crash + " Dispatch said both were out of the vehicles. Injuries were unknown.\n\nUPDATE 3:16 PM: The first engine is on scene.\n\nUPDATE 3:20 PM: Crews report nothing showing. Other units were told they can cancel." + foot);
 assert.ok(wordingChecks(crash + "\n\nUPDATE 2:37 PM: The unit now reports the fire is about half the size first reported." + foot).some((x) => /change in reports/.test(x)));
 assert.equal(wordingChecks(crash + "\n\nUPDATE 2:37 PM: The first unit on scene reports the fire is not under control." + foot).length, 0);

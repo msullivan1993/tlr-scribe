@@ -3724,7 +3724,7 @@ const WORDING_SLIPS = [
   [/\bcan cancel\b/i, 'filler: units told they can cancel never goes in a post (Updates 1)'],
   [/\b(?:now|again|also|further) (?:reports?|reported|says|said|advises|advised)\b|\b(?:than )?first reported\b|\bthe unit\b/i, 'reports a change in reports: state what is true now ("Crews on scene report the fire is not under control."), rewrite the older line instead of "now", and "crews on scene" instead of "the unit" (STATE THE FACT, NOT THE CHANGE IN REPORTS)'],
   [/\binjuries (?:were|are) unknown\b/i, '"Injuries were unknown": leave it out; say injuries only when someone reports them or reports none'],
-  [/\baccording to the caller\b/i, 'start with the source: "The caller reported..."'],
+  [/\baccording to the caller\b/i, 'start with the source: "The caller reported..."'],  [/\b(?:being|been|be|get|gets|got) (?:gotten|got)\b/i, 'radio words copied as is ("everyone is being gotten out"): say it plainly, "everyone is getting out of the home" or, once crews say so, "everyone is out of the residence" (RADIO WORDS INTO PLAIN ENGLISH)'],
 ];
 function wordingChecks(text) {
   const lines = String(text || "").split("\n").slice(1);
