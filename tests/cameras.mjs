@@ -50,7 +50,7 @@ let seenImg = null;
 const env2 = { ...env, IMAGE_WORKER: { fetch: async (req) => { seenImg = new URL(req.url); return new Response("png", { headers: { "Content-Type": "image/png" } }); } } };
 await W.fetch(new Request("https://x/review/api/image?" + new URLSearchParams(img(a.id)), { headers: { Cookie: "scribe_review=rt" } }), env2, {});
 assert.equal(seenImg.searchParams.get("cam"), PIC); assert.equal(seenImg.searchParams.get("camc"), "ODOT");
-assert.equal(seenImg.searchParams.get("camn"), null); assert.equal(seenImg.searchParams.get("camt"), null); assert.ok(seenImg.searchParams.get("sig"));
+assert.equal(seenImg.searchParams.get("camn"), "US-52 at Burlington-Macedonia Rd"); assert.equal(seenImg.searchParams.get("camt"), null); assert.ok(seenImg.searchParams.get("sig"));
 // Too old (past CAMERA_MAX_AGE_MINUTES), cameras off, or IMAGE_MAP=off: the URL has no camera (the map is drawn).
 for (const [e, im] of [[env2, { ...img(a.id), camt: String(Math.floor(Date.now() / 60000) - 200) }], [{ ...env2, CAMERA_IMAGES: "off" }, img(a.id)], [{ ...env2, IMAGE_MAP: "off" }, img(a.id)]]) {
   await W.fetch(new Request("https://x/review/api/image?" + new URLSearchParams(im), { headers: { Cookie: "scribe_review=rt" } }), e, {});

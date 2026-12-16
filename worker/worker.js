@@ -3692,7 +3692,12 @@ async function imageUrl(env, img) {
   const u = new URL(String(env.IMAGE_BASE));
   const cam = cameraShown(env, img);
   for (const [k, v] of Object.entries(img)) if (!["cam", "camn", "camc", "camt"].includes(k)) u.searchParams.set(k, v);
-  if (cam) { u.searchParams.set("cam", img.cam); u.searchParams.set("camc", img.camc || "DOT"); }
+  if (cam) {
+    u.searchParams.set("cam", img.cam); u.searchParams.set("camc", img.camc || "DOT");
+    // The camera's own place for the picture's note, without its site code ("US-52 at Burlington-Macedonia Rd").
+    const where = String(img.camn || "").replace(/,\s*[^,]*\d[^,]*$/, "").trim().slice(0, 50);
+    if (where) u.searchParams.set("camn", where);
+  }
   if (String(env.IMAGE_MAP || "").trim().toLowerCase() === "off") u.searchParams.set("map", "off");
   if (String(env.IMAGE_SHAPE || "").trim().toLowerCase() === "tall") u.searchParams.set("shape", "tall");
   u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));

@@ -4,7 +4,7 @@
 //              (or &lat=..&lon=.. instead of q); optional &z=17 to set the zoom
 //              &map=off draws only the text and logo (a 1.91:1 banner, no map) (no geocoding, no Mapbox call); the main Worker
 //              adds it to every image while its IMAGE_MAP variable is "off".
-//              &cam=<https URL of a traffic camera JPG>&camc=ODOT: the camera's picture in the map's place (hosts in
+//              &cam=<https URL of a traffic camera JPG>&camc=ODOT&camn=<camera's place>: the camera's picture in the map's place (hosts in
 //              CAMERA_HOSTS, default itscameras.dot.state.oh.us; the map when it fails); the main Worker adds it (CAMERA_IMAGES).
 //              &shape=tall: 4:5 portrait (1080x1350 layout; with map=off, a square text card); the main Worker adds
 //              it while its IMAGE_SHAPE variable is "tall".
@@ -362,7 +362,7 @@ export default {
           if (!cr.ok || !/^image\/(jpeg|png)$/.test(mime)) throw new Error(`camera ${cr.status} ${mime}`);
           const buf = await cr.arrayBuffer();
           if (buf.byteLength < 2000 || buf.byteLength > 5000000) throw new Error(`camera picture ${buf.byteLength} bytes`);
-          camera = { b64: toBase64(buf), mime, credit: p.get("camc") || "DOT" };
+          camera = { b64: toBase64(buf), mime, credit: p.get("camc") || "DOT", where: p.get("camn") || "" };
         } catch (e) { camWhy = String(e && e.message ? e.message : e).slice(0, 80); }
         if (!camera && !(isFinite(lon) && isFinite(lat))) camWhy += " (and no map point)";
       }
