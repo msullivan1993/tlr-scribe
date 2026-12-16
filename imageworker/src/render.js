@@ -46,7 +46,10 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 // mapPngBase64: the map image as base64 (or null for a plain background).
 // noMap: the text-only image (map=off): a 1.91:1 banner with the text and logo (see BANNER_HEIGHT).
 // tall: 4:5 portrait (see TALL_HEIGHT); with noMap too, the square stacked card.
-export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false, tall = false }) {
+// camera: { b64, mime, credit } draws a traffic camera's picture in the map's place: the whole picture (its own
+// name, time and DOT logo stay in view, never cropped off) on a dark background, with a small "<credit> TRAFFIC
+// CAMERA" label at the bottom left.
+export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false, tall = false, camera = null }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
   if (tall && noMap) return buildCard({ l1, line2, line3, a, logoPngBase64 });
@@ -70,7 +73,8 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
     has2 ? `<text x="60" y="${y2}" font-family="Inter" font-weight="600" font-size="${s2}" fill="${a}">${esc(line2)}</text>` : "",
     `<text x="60" y="${y3}" font-family="Inter" font-weight="400" font-size="${s3}" fill="#c9ced6">${esc(line3)}</text>`,
   ].join("\n  ");
-  const map = mapPngBase64
+  const map = camera && camera.b64 ? cameraBlock(camera, MAP_HEIGHT)
+    : mapPngBase64
     ? `<image href="data:image/png;base64,${mapPngBase64}" x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" preserveAspectRatio="xMidYMid slice"/>`
     : `<rect x="0" y="0" width="${WIDTH}" height="${MAP_HEIGHT}" fill="#2b2f36"/>`;
   const logo = logoPngBase64
@@ -84,6 +88,17 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
   ${textBlock}
   ${logo}
 </svg>`;
+}
+
+function cameraBlock({ b64, mime, credit }, h) {
+  const href = `data:${/^image\/(jpeg|png)$/.test(mime || "") ? mime : "image/jpeg"};base64,${b64}`;
+  const label = `${String(credit || "DOT").toUpperCase().slice(0, 12)} TRAFFIC CAMERA`;
+  const lw = Math.round(label.length * 13.5 + 32);
+  // One copy of the picture only: a blurred backdrop copy tripled the render time (a photo is costly to draw at 2048 px).
+  return `<rect x="0" y="0" width="${WIDTH}" height="${h}" fill="#15181d"/>
+  <image href="${href}" x="0" y="0" width="${WIDTH}" height="${h}" preserveAspectRatio="xMidYMid meet"/>
+  <rect x="24" y="${h - 16 - 46}" width="${lw}" height="46" rx="10" fill="#0f1114" opacity="0.85"/>
+  <text x="${24 + 16}" y="${h - 16 - 15}" font-family="Inter" font-weight="600" font-size="22" fill="#ffffff">${esc(label)}</text>`;
 }
 
 // The 1.91:1 text banner (no map, square shape).

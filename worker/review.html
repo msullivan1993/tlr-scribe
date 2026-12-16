@@ -606,6 +606,8 @@ async function showFix(id) {
     <label>Image line 1<input id="f_l1" value="${esc(img.l1)}"></label>
     <label>Image line 2<input id="f_l2" value="${esc(img.l2)}"></label>
     <label>Image line 3<input id="f_l3" value="${esc(img.l3)}"></label>
+    ${p.cameras || img.cam ? `<label>Traffic camera<select id="f_cam"><option value="auto" ${img.cam !== "off" ? "selected" : ""}>${img.cam && img.cam !== "off" ? "Camera: " + esc(img.camn || "picked") : "Automatic: a camera next to the point, if there is one"}</option><option value="off" ${img.cam === "off" ? "selected" : ""}>Off: always the map</option></select></label>
+    <div class="small">The camera is picked again when you save (a new location can pick another or none). Its picture shows for the first hours, then the map.</div>` : ""}
     <label style="flex-direction:row;align-items:center;justify-content:space-between;min-height:44px">Attach the image<input type="checkbox" id="f_img" ${p.image ? "checked" : ""} style="width:22px;height:22px"></label>
     <button class="btn" id="preview">Preview map</button>
     <div class="box"><h2 style="margin:0">Teach the bot this fix</h2>
@@ -622,6 +624,11 @@ async function showFix(id) {
   const curImage = () => {
     if (!$("#f_img").checked) return null;
     const o = { e: img.e || (labelPart || "").trim().split(" ")[0], l1: $("#f_l1").value, l2: $("#f_l2").value, l3: $("#f_l3").value, mode, q: $("#f_q").value, lat: $("#f_lat").value, lon: $("#f_lon").value, z: $("#f_z").value };
+    // Camera: "off" keeps the map; automatic sends the saved camera back, so the Worker keeps it (and when it was
+    // picked) while it is still the right one, and picks again otherwise.
+    const camSel = $("#f_cam") ? $("#f_cam").value : null;
+    if (camSel === "off") o.cam = "off";
+    else if (img.cam && img.cam !== "off") Object.assign(o, { cam: img.cam, camn: img.camn || "", camc: img.camc || "", camt: img.camt || "" });
     for (const k of Object.keys(o)) if (!String(o[k]).trim()) delete o[k];
     return o;
   };

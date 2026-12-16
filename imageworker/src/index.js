@@ -4,6 +4,8 @@
 //              (or &lat=..&lon=.. instead of q); optional &z=17 to set the zoom
 //              &map=off draws only the text and logo (a 1.91:1 banner, no map) (no geocoding, no Mapbox call); the main Worker
 //              adds it to every image while its IMAGE_MAP variable is "off".
+//              &cam=<https URL of a traffic camera JPG>&camc=ODOT: the camera's picture in the map's place (hosts in
+//              CAMERA_HOSTS, default itscameras.dot.state.oh.us; the map when it fails); the main Worker adds it (CAMERA_IMAGES).
 //              &shape=tall: 4:5 portrait (1080x1350 layout; with map=off, a square text card); the main Worker adds
 //              it while its IMAGE_SHAPE variable is "tall".
 // Returns a 1080x1080 PNG: dark Mapbox map with the incident marked per the 📍 privacy level,
@@ -346,13 +348,31 @@ export default {
         ({ lon, lat } = pick);
         found = `${pick.name} [${pick.source}]`;
       }
+      // A traffic camera's picture in the map's place (cam = its https URL, signed by the main Worker; only hosts in
+      // CAMERA_HOSTS). Any failure draws the map instead. Cached 5 minutes, not 7 days: the picture is live.
+      let camera = null, camWhy = "";
+      const camUrl = noMap ? "" : String(p.get("cam") || "");
+      if (camUrl) {
+        try {
+          const cu = new URL(camUrl);
+          const hosts = String(env.CAMERA_HOSTS || "itscameras.dot.state.oh.us").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+          if (cu.protocol !== "https:" || !hosts.includes(cu.hostname.toLowerCase())) throw new Error("host not allowed");
+          const cr = await fetch(cu, { signal: AbortSignal.timeout(10000), cf: { cacheTtl: 0 } });
+          const mime = String(cr.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+          if (!cr.ok || !/^image\/(jpeg|png)$/.test(mime)) throw new Error(`camera ${cr.status} ${mime}`);
+          const buf = await cr.arrayBuffer();
+          if (buf.byteLength < 2000 || buf.byteLength > 5000000) throw new Error(`camera picture ${buf.byteLength} bytes`);
+          camera = { b64: toBase64(buf), mime, credit: p.get("camc") || "DOT" };
+        } catch (e) { camWhy = String(e && e.message ? e.message : e).slice(0, 80); }
+        if (!camera && !(isFinite(lon) && isFinite(lat))) camWhy += " (and no map point)";
+      }
       let mapB64 = null;
-      if (!noMap) {
+      if (!noMap && !camera) {
         const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: p.has("z") ? parseFloat(p.get("z")) : undefined, height: tall ? TALL_MAP_HEIGHT : MAP_HEIGHT }), { signal: AbortSignal.timeout(20000) });
         if (!mapRes.ok) return new Response(`map ${mapRes.status}\n`, { status: 502 });
         mapB64 = toBase64(await mapRes.arrayBuffer());
       }
-      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64, noMap, tall });
+      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64, noMap, tall, camera });
       if (!wasmReady) wasmReady = initWasm(resvgWasm);
       await wasmReady;
       const png = new Resvg(svg, {
@@ -362,7 +382,8 @@ export default {
         fitTo: { mode: "width", value: Number(env.OUTPUT_WIDTH || 2048) },
       }).render().asPng();
       const res = new Response(png, {
-        headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800", "X-Geocoded": encodeURIComponent(found) },
+        headers: { "Content-Type": "image/png", "Cache-Control": `public, max-age=${camUrl ? 300 : 604800}`, "X-Geocoded": encodeURIComponent(found),
+          ...(camUrl ? { "X-Camera": camera ? "used" : `not used: ${camWhy}` } : {}) },
       });
       ctx.waitUntil(cache.put(cacheKey, res.clone()));
       return res;
