@@ -6216,7 +6216,8 @@ async function handleReview(request, url, env, ctx) {
       const u = await imageUrl(env, img);
       if (!u) return json({ error: "no image (IMAGE_KEY not set or no parameters)" }, 400);
       const r = await imageFetch(env, u, 30000);
-      return new Response(r.body, { status: r.status, headers: { "Content-Type": r.headers.get("Content-Type") || "image/png", "Cache-Control": "private, max-age=3600" } });
+      // A camera picture is live: the browser keeps it 5 minutes, not an hour (a map is the same every time).
+      return new Response(r.body, { status: r.status, headers: { "Content-Type": r.headers.get("Content-Type") || "image/png", "Cache-Control": `private, max-age=${img && img.cam && img.cam !== "off" ? 300 : 3600}` } });
     }
     if (route === "corrections" && request.method === "GET") {
       const r = await db.prepare("SELECT id, created_at, heard, means, scope, note FROM corrections WHERE active = 1 ORDER BY id DESC").all();
