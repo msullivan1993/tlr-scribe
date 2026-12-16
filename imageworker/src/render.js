@@ -47,8 +47,8 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 // noMap: the text-only image (map=off): a 1.91:1 banner with the text and logo (see BANNER_HEIGHT).
 // tall: 4:5 portrait (see TALL_HEIGHT); with noMap too, the square stacked card.
 // camera: { b64, mime, credit } draws a traffic camera's picture in the map's place: the whole picture (its own
-// name, time and DOT logo stay in view, never cropped off) on a dark background, with a small "<credit> TRAFFIC
-// CAMERA" label at the bottom left.
+// name, time and DOT logo stay in view, never cropped off) on a dark background, with a one-line note at the bottom
+// left: "<credit> camera near the reported location · Incident may not be in view".
 export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false, tall = false, camera = null }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
@@ -92,13 +92,14 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
 
 function cameraBlock({ b64, mime, credit }, h) {
   const href = `data:${/^image\/(jpeg|png)$/.test(mime || "") ? mime : "image/jpeg"};base64,${b64}`;
-  const label = `${String(credit || "DOT").toUpperCase().slice(0, 12)} TRAFFIC CAMERA`;
-  const lw = Math.round(label.length * 13.5 + 32);
+  // The camera is the one nearest the reported location, not aimed at the incident: say so (owner's request 2026-12-16).
+  const label = `${String(credit || "DOT").slice(0, 12)} camera near the reported location · Incident may not be in view`;
+  const lw = Math.round(label.length * 10.6 + 32);
   // One copy of the picture only: a blurred backdrop copy tripled the render time (a photo is costly to draw at 2048 px).
   return `<rect x="0" y="0" width="${WIDTH}" height="${h}" fill="#15181d"/>
   <image href="${href}" x="0" y="0" width="${WIDTH}" height="${h}" preserveAspectRatio="xMidYMid meet"/>
   <rect x="24" y="${h - 16 - 46}" width="${lw}" height="46" rx="10" fill="#0f1114" opacity="0.85"/>
-  <text x="${24 + 16}" y="${h - 16 - 15}" font-family="Inter" font-weight="600" font-size="22" fill="#ffffff">${esc(label)}</text>`;
+  <text x="${24 + 16}" y="${h - 16 - 15}" font-family="Inter" font-weight="600" font-size="21" fill="#ffffff">${esc(label)}</text>`;
 }
 
 // The 1.91:1 text banner (no map, square shape).
