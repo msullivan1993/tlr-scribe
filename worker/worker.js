@@ -4552,6 +4552,19 @@ const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead
 // Where the footer starts ("Information is from live scanner..." or "Information is summarized from live scanner..."):
 // checks on the body cut it off, since its promo line carries the page's web address.
 const FOOTER_START = /\nInformation is (?:\w+ )?from live scanner/;
+// POST_FOOTER (owner setting): the footer every new post and unpublished draft ends with, enforced here instead of
+// trusting the bot to copy LOCALRULES.md (it copies the footer from older posts it reads). Lines split on a newline
+// or a literal \n. The bot's own footer (from "Information is ... from live scanner", or the setting's first line)
+// is cut and the setting's put in its place. Published posts are never touched: they keep the footer they went out
+// with (checkLiveEdit). Empty = the bot's footer stays as written.
+function postFooter(env) { return String(env.POST_FOOTER || "").replace(/\\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean).join("\n"); }
+function applyFooter(env, text) {
+  const f = postFooter(env), t = String(text || "");
+  if (!f || !t.trim()) return t;
+  const cuts = [t.search(FOOTER_START), t.indexOf("\n" + f.split("\n")[0])].filter((i) => i >= 0);
+  const body = (cuts.length ? t.slice(0, Math.min(...cuts)) : t).replace(/\n🎧[^\n]*$/, "").trimEnd();
+  return body ? `${body}\n\n${f}` : t;
+}
 // LOCKED covers juvenile SUSPECTS only: an injured juvenile ("one juvenile male has a leg injury") may auto-post.
 const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juveniles? (?:suspects?|offenders?|delinquen\w*)|juveniles? (?:\w+ ){0,3}(?:arrested|charged|detained|cited|apprehended|in custody|taken into custody|fled|ran from|wanted)|(?:arrested|charged|detained|apprehended|cited|custody of|chasing|pursuing) (?:\w+ ){0,2}juveniles?|runaway)\b/i;
 // A person struck by a train is always a draft (most are fatal or LOCKED; RULES.md Train collisions).
@@ -5205,7 +5218,7 @@ async function postTool(name, a, env) {
     return { posts: (rows.results || []).map(postOut), facebook: publisherReady(env) ? "connected" : "not connected", publisher: publisherName(env) };
   }
   if (name === "post_create") {
-    const text = tidyPostText(String(a.text || "").trim());
+    const text = applyFooter(env, tidyPostText(String(a.text || "").trim()));
     if (!text) throw new Error("text is required");
     const fill = fillImage(env, cleanImage(a.image), text);
     const { img, note: mapNote0 } = await locateImage(env, cleanImage(fill.img), text);
@@ -5252,7 +5265,8 @@ async function postTool(name, a, env) {
       const who = cur.last_by === "owner" ? "the owner edited it" : `changed by ${cur.last_by}`;
       throw new Error(`post ${cur.id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
     }
-    const text = tidyPostText(String(a.text || "").trim(), cur.text);
+    const raw = tidyPostText(String(a.text || "").trim(), cur.text);
+    const text = cur.state === "published" ? raw : applyFooter(env, raw);
     if (!text) throw new Error("text is required");
     let row, mapNote = null, imageNotice = null;
     const mergeImage = (img) => {
@@ -5446,6 +5460,7 @@ const SETTINGS = [
   ...BOT_SENSITIVE.map((c) => catStg(c, true)),
 
   stg("PUBLISHER", "Publishing", "enum", "Publish through", "facebook (straight to your Pages) or publer (docs/PUBLISHING.md).", { def: "facebook", options: ["facebook", "publer"] }),
+  stg("POST_FOOTER", "Publishing", "text", "Post footer", "The footer every new post and draft ends with, replacing whatever the bot wrote (published posts keep theirs). Separate the two lines with \\n. Start it with \"Information is ... from live scanner\" so the Worker's checks find it. Empty = the bot copies FOOTER from LOCALRULES.md."),
   stg("FB_LINK_COMMENT", "Publishing", "text", "Move the link line to a comment", "on moves the footer's 🎧 line into a comment under each post; another value is the start of the line to move. Empty or off = keep it in the post."),
   stg("FB_LINK_COMMENT_TEXT", "Publishing", "text", "Link comment text", "Replaces that comment's text. Empty = the line itself.", { advanced: true }),
   stg("FB_API_VERSION", "Publishing", "text", "Graph API version", "", { def: "v25.0", advanced: true, pattern: "^v\\d+\\.\\d+$" }),
