@@ -3738,7 +3738,7 @@ const WORDING_SLIPS = [
 ];
 function wordingChecks(text) {
   const lines = String(text || "").split("\n").slice(1);
-  const end = lines.findIndex((l) => /^Information is from\b/.test(l.trim()));
+  const end = lines.findIndex((l) => /^Information is (?:\w+ )?from\b/.test(l.trim()));
   const out = [];
   for (const raw of end >= 0 ? lines.slice(0, end) : lines) {
     const line = raw.trim().replace(/^UPDATE \d{1,2}:\d{2}\s*[AP]M:\s*/i, "");
@@ -4549,6 +4549,9 @@ async function updateLivePost(env, cur, by, newText, note) {
 // is due. Wording about a death, a LOCKED topic or a phone number, or a county in
 // AUTO_POST_DRAFT_ONLY_COUNTIES (or one missing from AUTO_POST_COUNTIES), keeps it a private draft for the owner. Returns the reason, or null.
 const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
+// Where the footer starts ("Information is from live scanner..." or "Information is summarized from live scanner..."):
+// checks on the body cut it off, since its promo line carries the page's web address.
+const FOOTER_START = /\nInformation is (?:\w+ )?from live scanner/;
 // LOCKED covers juvenile SUSPECTS only: an injured juvenile ("one juvenile male has a leg injury") may auto-post.
 const AUTO_HOLD_LOCKED = /\b(suicid\w*|self[- ]harm|overdos\w*|sexual(ly)? (assault|abuse|offen\w+)|rape[ds]?|molest\w*|child abuse|juveniles? (?:suspects?|offenders?|delinquen\w*)|juveniles? (?:\w+ ){0,3}(?:arrested|charged|detained|cited|apprehended|in custody|taken into custody|fled|ran from|wanted)|(?:arrested|charged|detained|apprehended|cited|custody of|chasing|pursuing) (?:\w+ ){0,2}juveniles?|runaway)\b/i;
 // A person struck by a train is always a draft (most are fatal or LOCKED; RULES.md Train collisions).
@@ -4591,7 +4594,7 @@ function gunfireHold(t) {
   return null;
 }
 function autoPostHold(env, text, image = null) {
-  const t = String(text || "").split(/\nInformation is from live scanner/)[0];
+  const t = String(text || "").split(FOOTER_START)[0];
   const lines = imageLines(image);
   if (lines) { const h = contentHold(lines); if (h) return `${h} in the map image text`; }
   { const h = contentHold(t); if (h) return h; }
@@ -4616,7 +4619,7 @@ async function notifyPost(env, row, event, note, prevText) {
     const header = lines[0] || "";
     const updates = lines.filter((x) => isUpdateLine(x));
     const urgent = isUrgent(env, header, updates, text);
-    const body = text.split(/\nInformation is from live scanner/)[0].trim();
+    const body = text.split(FOOTER_START)[0].trim();
     if (event === "created") {
       const hook = env.DISCORD_WEBHOOK_DRAFTS || env.DISCORD_WEBHOOK_URL;
       // DRY RUN drafts (a category set to "dry") say so, so the owner can compare them with what they would approve.
@@ -5218,7 +5221,7 @@ async function postTool(name, a, env) {
     if (scheduled && env.URGENT_AUTO_POST_DELAY_MINUTES && FAST_TYPE.test(text.split("\n")[0].split("·")[0])) mins = envNum(env, "URGENT_AUTO_POST_DELAY_MINUTES", mins);
     // GUNFIRE: a resolved Shots Fired or Shooting post (someone in custody, scene secure) goes out at once (owner
     // 2026-12-13: the risk the delay guards against is gone); still a scheduled auto-post the push links to, 1 minute out.
-    if (scheduled && GUNFIRE_TYPE.test(text.split("\n")[0]) && !gunfireHold(text.split(/\nInformation is from live scanner/)[0])) mins = 1;
+    if (scheduled && GUNFIRE_TYPE.test(text.split("\n")[0]) && !gunfireHold(text.split(FOOTER_START)[0])) mins = 1;
     let held = scheduled ? autoPostHold(env, text, img) : null;
     // SAFETY: only a fresh incident may auto-post. An incident (or its first post) older than
     // AUTO_POST_MAX_AGE_MINUTES (default 60) stays a draft, so old drafts are never bulk-posted

@@ -8,7 +8,7 @@ PAGE
 - REGION_NAME: Example Area   (used in storm roundup headers)
 - SITE_ADDRESS: scanner.example.com   (written exactly like this in posts: never with https://, http:// or www.)
 - FOOTER (two lines, copied character for character at the end of every post):
-  Information is from live scanner transcriptions and may not be complete or accurate.
+  Information is summarized from live scanner radio transcriptions and may not be complete or accurate. This post may be updated automatically as new information comes in.
   🎧 Listen to live scanner traffic and receive alerts ➜ scanner.example.com
 
 COVERAGE
