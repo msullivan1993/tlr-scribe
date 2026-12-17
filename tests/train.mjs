@@ -17,4 +17,9 @@ const autoPostHold = new Function(src + "; return autoPostHold;")();
 assert.equal(autoPostHold({}, "⚠️ Person Struck by Train · Main Street crossing · Kenova, Wayne County, WV\n\nKenova FD is responding."), "person struck by a train (always a draft)");
 assert.equal(autoPostHold({}, "🚗 Vehicle Crash · Depot Road\n\nCrews are responding to a report of a pedestrian struck by a train."), "person struck by a train (always a draft)");
 assert.equal(autoPostHold({}, "🚗 Train vs. Vehicle Crash · Depot Road crossing · Kenova, Wayne County, WV\n\nA vehicle was struck by a train. Kenova FD is responding."), null);
+// The footer's promo line carries a web address and a price; checks cut the footer off, old wording and new.
+for (const foot of ["Information is from live scanner transcriptions and may not be complete or accurate.\n🎧 Listen to live scanner traffic, receive alerts, see incidents on a map, and more ➜ scanner.example.com",
+  "Information is summarized from live scanner radio transcriptions and may not be complete or accurate. This post may be updated automatically as new information comes in.\n🎧 Listen to live scanner traffic, get alerts, and more, starting at $4.99/mo ➜ scanner.example.com"])
+  assert.equal(autoPostHold({}, "🔥 Structure Fire · Main Street · Kenova, Wayne County, WV\n\nKenova FD is responding.\n\n" + foot), null, foot);
+assert.notEqual(autoPostHold({}, "🔥 Structure Fire · Main Street · Kenova, Wayne County, WV\n\nSee scanner.example.com for more.\n\nInformation is from live scanner transcriptions."), null);
 console.log("train ok");
