@@ -105,4 +105,11 @@ assert.equal(listCalls, before);
 kv.delete("cams:ohgo");
 assert.equal(img((await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base }, { ...env, OHGO_API_KEY: "k1" })).id).cam, PIC);
 assert.equal(listCalls, before + 1);
+// A road map found from a business address beside US 52 (post 1512, 2026-12-16): the header's "US 52" matches the
+// Walmart Way camera 100 m away; the same road map from a road name alone gets none.
+kv.delete("cams:ohgo");
+answer = found(38.41335, -82.52246, "road");
+const w = await mcp("post_create", { text: "🚗 Vehicle Crash · US 52 westbound near Wendy's · Fayette Township, Lawrence County, OH · Dec 16, 2026, 7:24 PM\nY", image: { ...base, mode: "road", q: "380 county road 410", l2: "Two vehicles, no injuries" } });
+assert.match(img(w.id).cam, /Walmart_Way/);
+assert.equal(img((await mcp("post_create", { text: "🚗 Vehicle Crash · US 52 westbound · Fayette Township, Lawrence County, OH · Dec 16, 2026, 7:24 PM\nY", image: { ...base, mode: "road", q: "US 52, Burlington, OH" } })).id).cam, undefined);
 console.log("cameras ok");

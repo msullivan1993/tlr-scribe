@@ -3818,9 +3818,9 @@ async function locateMap(env, img) {
 }
 // The map point, then the traffic camera next to it (CAMERA_IMAGES). Every post_create / post_update / review save
 // and NWS post goes through here, so a corrected location also re-picks (or drops) the camera.
-async function locateImage(env, img) {
+async function locateImage(env, img, text) {
   const r = await locateMap(env, img);
-  try { return await addCamera(env, r); } catch (e) { console.warn("camera", String(e)); return r; }
+  try { return await addCamera(env, r, text); } catch (e) { console.warn("camera", String(e)); return r; }
 }
 
 // TRAFFIC CAMERAS (CAMERA_IMAGES=on). A post whose map point is next to a state DOT traffic camera shows that camera's
@@ -3829,11 +3829,13 @@ async function locateImage(env, img) {
 // terms forbid republishing without WVDOT's written permission, so it is not a source.
 // THE PICK (owner's request 2026-12-16), all of these:
 //  - images on with a map (IMAGE_MAP not off/none), a saved map point, and line 3's state is the source's state (OH);
-//  - the point is exact (mode pin), a residential block (block) or a mile marker (mile); never a road-only, town or
+//  - the point is exact (mode pin), a residential block (block) or a mile marker (mile), or a road map found from a
+//    house-number address (q "380 County Road 410": a business beside the road); never another road-only, town or
 //    county map, whose point is only somewhere on the road or in the town;
 //  - not a death (line 1 or 2 says fatal, deceased, coroner...): the map is used;
 //  - the nearest camera within CAMERA_DISTANCE (default 300 m) that is on the same road as the post (a route number
-//    like US 52 / SR 7 / I-64 / CR 1, or a road name like Burlington-Macedonia, in the image's q or line 2). An exact
+//    like US 52 / SR 7 / I-64 / CR 1, or a road name like Burlington-Macedonia, in the image's q or line 2 or the post
+//    header's location, "US 52 westbound near Wendy's"). An exact
 //    point (pin) may also take a camera under 100 m away on any road (it is at that corner);
 //  - the camera answers with a fresh picture (not older than 30 minutes) when it is picked.
 // The camera is saved with the post (cam = its picture URL, camn = its name, camt = when it was picked). The picture
@@ -3934,7 +3936,7 @@ async function cameraLive(url) {
     return null;
   } catch (e) { return String(e && e.message ? e.message : e).slice(0, 60); }
 }
-async function addCamera(env, res) {
+async function addCamera(env, res, text) {
   const img = res && res.img;
   if (!img || !camerasOn(env) || img.cam === "off") return res;
   const drop = (why) => {
@@ -3944,10 +3946,14 @@ async function addCamera(env, res) {
   };
   const st = (/,\s*([A-Z]{2})\s*$/.exec(String(img.l3 || "")) || [])[1];
   const src = CAM_SOURCES.find((x) => x.st === st);
-  if (!src || !(img.lat && img.lon) || !["pin", "block", "mile"].includes(img.mode) || CAM_SKIP.test(`${img.l1 || ""} ${img.l2 || ""}`)) return drop(null);
+  const addressRoad = img.mode === "road" && /^\s*\d+[A-Za-z]?\s+\S/.test(String(img.q || ""));
+  if (!src || !(img.lat && img.lon) || !(["pin", "block", "mile"].includes(img.mode) || addressRoad) || CAM_SKIP.test(`${img.l1 || ""} ${img.l2 || ""}`)) return drop(null);
+  // The post header's location ("🚗 Vehicle Crash · US 52 westbound near Wendy's · Fayette Township, ... · date").
+  const head = String(text || "").split("\n")[0].split(" · ").map((x) => x.trim());
+  const headLoc = head.length >= 4 ? head.slice(1, -2).join(" ") : "";
   if (["off", "none"].includes(String(env.IMAGE_MAP || "").trim().toLowerCase())) return drop(null);
   const cams = await cameraList(env, src);
-  const pick = cams.length ? pickCamera(cams, Number(img.lat), Number(img.lon), `${img.q || ""} ; ${img.l2 || ""}`, img.mode, envNum(env, "CAMERA_DISTANCE", 300)) : null;
+  const pick = cams.length ? pickCamera(cams, Number(img.lat), Number(img.lon), `${img.q || ""} ; ${img.l2 || ""} ; ${headLoc}`, addressRoad ? "block" : img.mode, envNum(env, "CAMERA_DISTANCE", 300)) : null;
   if (!pick) return drop(null);
   const [, , name, url] = pick.c;
   if (url === img.cam && img.camt) return res; // the same camera as before: keep when it was picked
@@ -5199,7 +5205,7 @@ async function postTool(name, a, env) {
     const text = tidyPostText(String(a.text || "").trim());
     if (!text) throw new Error("text is required");
     const fill = fillImage(env, cleanImage(a.image), text);
-    const { img, note: mapNote0 } = await locateImage(env, cleanImage(fill.img));
+    const { img, note: mapNote0 } = await locateImage(env, cleanImage(fill.img), text);
     const mapNote = fill.filled ? `${mapNote0 || "image"} (lines or place filled by the Worker from the header: check them, and send a better image with post_update if they are wrong)` : mapNote0;
     let mins = Number(a.auto_post_minutes);
     let scheduled = Number.isFinite(mins) && mins > 0;
@@ -5264,7 +5270,7 @@ async function postTool(name, a, env) {
       if (a.image && typeof a.image === "object") {
         // Saved, then swapped on Facebook (posts made with an attached photo). Older posts keep their photo and
         // the owner replaces it by hand from the review page.
-        const { img, note } = await locateImage(env, mergeImage(a.image));
+        const { img, note } = await locateImage(env, mergeImage(a.image), text);
         const val = img ? JSON.stringify(img) : null;
         if (val !== row.image) {
           // The same guards as a live text edit: content checks on the new image text, and the hourly limit.
@@ -5280,12 +5286,12 @@ async function postTool(name, a, env) {
     } else if (["draft", "scheduled", "failed"].includes(cur.state)) {
       const fields = { text };
       let img;
-      if (a.image && typeof a.image === "object") ({ img, note: mapNote } = await locateImage(env, mergeImage(a.image)));
+      if (a.image && typeof a.image === "object") ({ img, note: mapNote } = await locateImage(env, mergeImage(a.image), text));
       if (img === undefined && imagesOn(env)) {
         // A draft still missing its image (or some of its lines) gets them from the new header.
         const old = safeParse(cur.image || "null");
         const fill = fillImage(env, old, text);
-        if (fill.filled) ({ img, note: mapNote } = await locateImage(env, cleanImage(fill.img)));
+        if (fill.filled) ({ img, note: mapNote } = await locateImage(env, cleanImage(fill.img), text));
       }
       if (img !== undefined) fields.image = img ? JSON.stringify(img) : null;
       row = await changePost(env, cur.id, "bot", a.version, fields, a.note);
@@ -6160,7 +6166,7 @@ async function handleReview(request, url, env, ctx) {
         row = cur;
         if (textNew !== cur.text) row = await updateLivePost(env, cur, "owner", textNew, "edited on the review page");
         if (body.image_set) {
-          const { img } = await locateImage(env, cleanImage(body.image));
+          const { img } = await locateImage(env, cleanImage(body.image), textNew);
           const val = img ? JSON.stringify(img) : null;
           if (val !== row.image) {
             row = await changePost(env, cur.id, "owner", row.version, { image: val }, "image redrawn");
@@ -6169,7 +6175,7 @@ async function handleReview(request, url, env, ctx) {
         }
       } else {
         const fields = { text: textNew };
-        if (body.image_set) { const { img } = await locateImage(env, cleanImage(body.image)); fields.image = img ? JSON.stringify(img) : null; }
+        if (body.image_set) { const { img } = await locateImage(env, cleanImage(body.image), textNew); fields.image = img ? JSON.stringify(img) : null; }
         row = await changePost(env, cur.id, "owner", body.version, fields, "edited on the review page");
       }
       return ok({ id: row.id, version: row.version, ...(swapNote ? { image: swapNote } : {}) });
