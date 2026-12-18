@@ -112,4 +112,18 @@ answer = found(38.41335, -82.52246, "road");
 const w = await mcp("post_create", { text: "🚗 Vehicle Crash · US 52 westbound near Wendy's · Fayette Township, Lawrence County, OH · Dec 16, 2026, 7:24 PM\nY", image: { ...base, mode: "road", q: "380 county road 410", l2: "Two vehicles, no injuries" } });
 assert.match(img(w.id).cam, /Walmart_Way/);
 assert.equal(img((await mcp("post_create", { text: "🚗 Vehicle Crash · US 52 westbound · Fayette Township, Lawrence County, OH · Dec 16, 2026, 7:24 PM\nY", image: { ...base, mode: "road", q: "US 52, Burlington, OH" } })).id).cam, undefined);
+// A live post that went out with its camera picture (Fayette Township crash, 2026-12-18): the bot's image changes
+// are skipped, so the photo on Facebook is never swapped for a newer frame or the map. Published past the max age
+// (the map went out), the bot may change the image as before.
+answer = found(38.4122, -82.5309);
+const lp = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
+const lpImg = sq.prepare("SELECT image FROM posts WHERE id = ?").get(lp.id).image;
+sq.prepare("UPDATE posts SET state = 'published', published_at = ?, fb_id = '1_2' WHERE id = ?").run(Date.now(), lp.id);
+const lu = await mcp("post_update", { id: lp.id, version: 1, text: "🚗 Vehicle Crash · X\nY", image: { l2: "Injuries", q: "US 52 and Something Road, Ironton, OH" } });
+assert.match(lu.image, /image NOT changed: .*traffic camera picture/);
+assert.equal(sq.prepare("SELECT image FROM posts WHERE id = ?").get(lp.id).image, lpImg);
+const old = { ...JSON.parse(lpImg), camt: String(Math.floor(Date.now() / 60000) - 200) };
+sq.prepare("UPDATE posts SET image = ? WHERE id = ?").run(JSON.stringify(old), lp.id);
+const lu2 = await mcp("post_update", { id: lp.id, version: 1, text: "🚗 Vehicle Crash · X\nY", image: { l2: "Injuries" } });
+assert.doesNotMatch(String(lu2.image || ""), /NOT changed/);
 console.log("cameras ok");

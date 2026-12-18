@@ -3842,6 +3842,7 @@ async function locateImage(env, img, text) {
 // itself is fetched when the image is drawn, so Facebook gets the view at the moment the post publishes. After
 // CAMERA_MAX_AGE_MINUTES (default 180) from the pick the image goes back to the map (a redrawn live photo then shows
 // the map, not a cleared road). cam "off" (the bot's post_update or the review page's Camera switch) keeps the map.
+// Once a post is live with its camera picture, the bot can't swap that photo (cameraPhotoLocked); the owner can.
 const CAM_SKIP = /\b(fatal|fatality|fatalities|deceased|dead|death|died|coroner|doa|body)\b/i;
 const CAM_SOURCES = [{ key: "ohgo", st: "OH", credit: "ODOT", hosts: ["itscameras.dot.state.oh.us"] }];
 function camerasOn(env) { return String(env.CAMERA_IMAGES || "off").trim().toLowerCase() === "on"; }
@@ -3852,6 +3853,17 @@ function cameraShown(env, img) {
   if (!/^https:\/\//.test(img.cam)) return false;
   const t = Number(img.camt);
   return !(Number.isFinite(t) && Date.now() - t * 60000 > envNum(env, "CAMERA_MAX_AGE_MINUTES", 180) * 60000);
+}
+// A live post that went out with a camera picture keeps that photo: the frame on Facebook is the moment of the
+// incident, and a redraw would fetch a new frame (or the map, past the max age). The bot's image changes on such a
+// post are skipped (its text still updates); only the owner can replace the photo, on the review page.
+function cameraPhotoLocked(env, row) {
+  if (!row || row.state !== "published" || !row.published_at) return false;
+  const img = safeParse(row.image || "null");
+  if (!img || !img.cam || img.cam === "off" || !/^https:\/\//.test(img.cam) || !camerasOn(env)) return false;
+  if (["off", "none"].includes(String(env.IMAGE_MAP || "").trim().toLowerCase())) return false;
+  const t = Number(img.camt);
+  return !Number.isFinite(t) || row.published_at - t * 60000 <= envNum(env, "CAMERA_MAX_AGE_MINUTES", 180) * 60000;
 }
 function metersBetween(lat1, lon1, lat2, lon2) {
   const r = Math.PI / 180, x = (lon2 - lon1) * r * Math.cos(((lat1 + lat2) / 2) * r), y = (lat2 - lat1) * r;
@@ -5284,7 +5296,9 @@ async function postTool(name, a, env) {
         checkLiveEdit(env, cur.text, text);
         row = await updateLivePost(env, cur, "bot", text, a.note);
       }
-      if (a.image && typeof a.image === "object") {
+      if (a.image && typeof a.image === "object" && cameraPhotoLocked(env, cur)) {
+        mapNote = "image NOT changed: this live post went out with a traffic camera picture, and that photo is kept (only the owner replaces it). Don't send image for this post again.";
+      } else if (a.image && typeof a.image === "object") {
         // Saved, then swapped on Facebook (posts made with an attached photo). Older posts keep their photo and
         // the owner replaces it by hand from the review page.
         const { img, note } = await locateImage(env, mergeImage(a.image), text);
