@@ -528,7 +528,7 @@ async function showPost(id, quiet) {
   const editable = ["draft", "scheduled", "failed", "published"].includes(p.state);
   const canPublish = ["draft", "scheduled", "failed"].includes(p.state);
   const img = noImages() ? `<div class="box small">Images are off (IMAGE_MAP=none): this posts as text only. The map point is still checked; see it under Fix location.</div>`
-    : p.image ? `<img class="mapimg" alt="Map image for this post" src="${imgSrc(p.image)}">` : `<div class="box small">No map image.</div>`;
+    : p.image ? `<img class="mapimg" id="mainimg" alt="Map image for this post" src="${imgSrc(p.image)}"><div id="fbnow"></div>` : `<div class="box small">No map image.</div>`;
   $("#main").innerHTML = `
     <div class="box small" id="newer" style="display:none;cursor:pointer;color:var(--fire)" onclick="state.post=null;route()"></div>
     ${img}
@@ -580,6 +580,20 @@ async function showPost(id, quiet) {
   };
   if ($("#pull")) $("#pull").onclick = async () => { busy(true); try { await api("pullback", { id: p.id }); toast("Held as a draft"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };
   camPickerWire(p, busy);
+  if (p.state === "published" && p.image && !noImages()) fbNow(p);
+}
+// ON FACEBOOK NOW: a live post shows the photo(s) Facebook really has, not a fresh drawing (a camera picture is live).
+async function fbNow(p) {
+  try {
+    const r = await api("fbphotos?id=" + p.id);
+    if (!state.post || state.post.id !== p.id || !$("#mainimg")) return;
+    if (!r.photos || !r.photos.length) { if (r.error) $("#fbnow").innerHTML = `<div class="small">Couldn't read the photo from Facebook (${esc(r.error)}): this is the image as drawn now.</div>`; return; }
+    $("#mainimg").src = r.photos[0];
+    $("#mainimg").alt = "The photo on Facebook";
+    $("#fbnow").innerHTML = `<div class="small" style="margin-top:4px">✅ On Facebook now${r.photos.length > 1 ? ` · ${r.photos.length} photos` : ""}</div>`
+      + (r.photos.length > 1 ? `<div class="grabs" style="margin-top:6px">${r.photos.slice(1).map((u, i) => `<a class="grab" href="${esc(u)}" target="_blank" rel="noopener"><img alt="Photo ${i + 2} on Facebook" src="${esc(u)}"><span>Photo ${i + 2}</span></a>`).join("")}</div>` : "");
+    const st = $("#campick .small"); if (st && !(p.image || {}).camf) st.textContent = "The picture above is what Facebook has now. Pick a frame below to replace it or add it as another photo.";
+  } catch (e) {}
 }
 
 // CAMERA FRAME PICKER: on a post with a traffic camera picture. Grab frame saves the camera's picture now; the frame
@@ -591,10 +605,10 @@ function camPicker(p) {
   const grabs = (p.grabs || []).slice().reverse();
   const status = im.camf ? (live ? "📸 Facebook has the grabbed frame shown above." : "📸 The grabbed frame shown above goes out.")
     : live ? "Facebook has the camera frame from when the post published. The picture above is the camera live now, so it can differ."
-    : "Live camera: the picture is taken when the post publishes. Grab a frame to choose it yourself.";
+    : "Live camera: the picture is taken when the post publishes. Frames are also saved every couple of minutes while the post is new; tap one, or Grab frame, to choose it yourself.";
   return `<div class="box" id="campick"><h2 style="margin:0">📷 Camera picture · ${esc(im.camn || "traffic camera")}</h2>
     <div class="small">${status}</div>
-    ${grabs.length ? `<div class="grabs">${grabs.map((g) => `<button class="grab ${g.k === im.camf ? "on" : ""}" data-k="${esc(g.k)}"><img loading="lazy" alt="Frame from ${esc(g.at)}" src="${API}camgrab?k=${encodeURIComponent(g.k)}"><span>${esc(g.at)}${g.k === im.camf ? " · in use" : ""}</span></button>`).join("")}</div>
+    ${grabs.length ? `<div class="grabs">${grabs.map((g) => `<button class="grab ${g.k === im.camf ? "on" : ""}" data-k="${esc(g.k)}"><img loading="lazy" alt="Frame from ${esc(g.at)}" src="${API}camgrab?k=${encodeURIComponent(g.k)}"><span>${esc(g.at)}${g.auto ? " · auto" : ""}${g.k === im.camf ? " · in use" : ""}</span></button>`).join("")}</div>
       <div class="small">${live ? "Tap a frame to select it, then choose what to do with it." : "Tap a frame to use it."}</div>` : ""}
     <div class="row"><button class="btn" id="cgrab">📸 Grab frame</button>${!live && im.camf ? `<button class="btn" id="clive">Live camera</button>` : ""}${!live ? `<button class="btn" id="cmap">🗺️ Use the map</button>` : ""}</div>
     ${live ? `<div class="row"><button class="btn" id="cadd" disabled>➕ Add as 2nd photo</button><button class="btn" id="cswap" disabled>Replace photo</button></div>

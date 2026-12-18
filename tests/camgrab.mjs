@@ -25,7 +25,7 @@ let imgCalls = [];
 globalThis.fetch = async (u, init = {}) => {
   const url = new URL(String(u));
   if (url.host === "api.ohgo.com") return Response.json(markers);
-  if (url.host === "itscameras.dot.state.oh.us") return new Response(jpg(++frameN), { headers: { "Content-Type": "image/jpeg", "Last-Modified": new Date().toUTCString() } });
+  if (url.host === "itscameras.dot.state.oh.us") return new Response(jpg(++frameN), { headers: { "Content-Type": "image/jpeg", "Last-Modified": new Date(Date.now() + frameN * 1000).toUTCString() } });
   if (url.host === "fbcdn.example") return new Response(jpg(200), { headers: { "Content-Type": "image/jpeg" } });
   if (url.host === "graph.facebook.com") {
     const path = url.pathname.split("/").slice(2).join("/");
@@ -132,8 +132,35 @@ assert.equal(fbShown[fbId].length, 4);
 [st, out] = await rv("camera", { id: d.id, version: row(d.id).version, action: "add", k: k2 });
 assert.match(out.image, /already has 4 photos/);
 
-// Grabs are capped at 6; the frame in use is never the one dropped.
-for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r, 2)); await rv("camera", { id: d.id, version: row(d.id).version, action: "grab" }); }
-[st, out] = await rv("post?id=" + d.id);
-assert.equal(out.grabs.length, 6); assert.ok(out.grabs.some((g) => g.k === k1));
+// What Facebook has now: the post's photos as Facebook serves them.
+[st, out] = await rv("fbphotos?id=" + d.id);
+assert.equal(out.photos.length, 4); assert.ok(out.photos.every((u) => u === "https://fbcdn.example/p.jpg"));
+
+// Auto grabs from the cron: a new camera post gets a frame, not again until CAMERA_GRAB_EVERY_MINUTES has passed,
+// and not when the camera's picture hasn't changed (same Last-Modified); CAMERA_GRAB_EVERY_MINUTES=0 turns it off.
+const a2 = await mcp("post_create", { text, image: { e: "🚗", l1: "VEHICLE CRASH", l2: "No injuries", l3: "Fayette Twp, Lawrence Co, OH", mode: "pin", lat: "38.41704", lon: "-82.51150" } });
+const cron = async (e = env) => { const waits = []; await W.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, e, { waitUntil: (p) => waits.push(p) }); await Promise.all(waits); };
+const grabsOf = (id) => sq.prepare("SELECT k, auto FROM cam_grabs WHERE post_id = ?").all(id);
+await cron({ ...env, CAMERA_GRAB_EVERY_MINUTES: "0" });
+assert.equal(grabsOf(a2.id).length, 0);
+await cron();
+assert.equal(grabsOf(a2.id).length, 1); assert.equal(grabsOf(a2.id)[0].auto, 1);
+await cron();
+assert.equal(grabsOf(a2.id).length, 1); // not due yet
+sq.prepare("UPDATE cam_grabs SET at = at - 180000 WHERE post_id = ?").run(a2.id);
+await cron();
+assert.equal(grabsOf(a2.id).length, 2);
+[st, out] = await rv("post?id=" + a2.id); assert.equal(out.grabs[0].auto, true);
+// The camera's picture unchanged since the last grab: skipped.
+const stuck = sq.prepare("SELECT lm FROM cam_grabs WHERE post_id = ? ORDER BY at DESC LIMIT 1").get(a2.id).lm; const realFetch = globalThis.fetch;
+globalThis.fetch = async (u, init) => (new URL(String(u)).host === "itscameras.dot.state.oh.us" ? new Response(jpg(1), { headers: { "Content-Type": "image/jpeg", "Last-Modified": new Date(stuck).toUTCString() } }) : realFetch(u, init));
+sq.prepare("UPDATE cam_grabs SET at = at - 180000 WHERE post_id = ?").run(a2.id);
+await cron(); assert.equal(grabsOf(a2.id).length, 2);
+globalThis.fetch = realFetch;
+// The thumbnail of a D1 grab is the frame as the camera sent it.
+[st, out] = await rv("camgrab?k=" + grabsOf(a2.id)[0].k); assert.equal(st, 200); assert.equal(out.byteLength, 3000);
+// An old post is no longer grabbed.
+sq.prepare("UPDATE posts SET created_at = created_at - 7200000 WHERE id = ?").run(a2.id);
+sq.prepare("UPDATE cam_grabs SET at = at - 180000 WHERE post_id = ?").run(a2.id);
+await cron(); assert.equal(grabsOf(a2.id).length, 2);
 console.log("camgrab ok");
