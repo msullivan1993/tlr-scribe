@@ -82,6 +82,10 @@ assert.deepEqual(out.grabs.map((g) => g.k), [k1, k2]);
 assert.equal(img(d.id).camf, k1);
 // The thumbnail is the frame as grabbed; the preview is drawn from it (a POST carrying the frame, no camera URL).
 [st, out] = await rv("camgrab?k=" + k1); assert.equal(st, 200); assert.equal(new Uint8Array(out)[2], n1);
+// The page loads thumbnails through <img>, which sends no X-Scribe header (Mike's broken thumbnail, 2026-12-18).
+const plain = await W.fetch(new Request("https://x/review/api/camgrab?k=" + k1, { headers: { Cookie: "scribe_review=rt" } }), env, {});
+assert.equal(plain.status, 200);
+assert.equal((await W.fetch(new Request("https://x/review/api/camera", { method: "POST", headers: { Cookie: "scribe_review=rt", "Content-Type": "application/json" }, body: "{}" }), env, {})).status, 403);
 imgCalls = [];
 await rv("image?" + new URLSearchParams(img(d.id)));
 assert.equal(imgCalls[0].method, "POST"); assert.equal(imgCalls[0].camf, "1"); assert.equal(imgCalls[0].cam, null); assert.equal(imgCalls[0].bytes, 3000);

@@ -6277,9 +6277,10 @@ async function handleReview(request, url, env, ctx) {
   }
   // CSRF: the page's own requests send X-Scribe: 1, which another site can't add without a CORS preflight
   // (and we allow no CORS). Writes must also be JSON and come from this origin. Images load through <img>,
-  // so the read-only image route is the one exception.
+  // so the read-only image routes are the exception (the map image, a grabbed camera frame, a saved photo copy).
   const route = path.slice(4);
-  if (!route.startsWith("image")) {
+  const imgRoute = route.startsWith("image") || (request.method === "GET" && (route === "camgrab" || route === "fbphoto"));
+  if (!imgRoute) {
     const site = request.headers.get("Sec-Fetch-Site"), origin = request.headers.get("Origin");
     const crossSite = (site && !["same-origin", "none"].includes(site)) || (origin && origin !== url.origin);
     const isJson = String(request.headers.get("Content-Type") || "").toLowerCase().startsWith("application/json");
