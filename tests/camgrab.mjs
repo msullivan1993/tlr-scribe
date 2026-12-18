@@ -159,8 +159,16 @@ await cron(); assert.equal(grabsOf(a2.id).length, 2);
 globalThis.fetch = realFetch;
 // The thumbnail of a D1 grab is the frame as the camera sent it.
 [st, out] = await rv("camgrab?k=" + grabsOf(a2.id)[0].k); assert.equal(st, 200); assert.equal(out.byteLength, 3000);
+// An ended incident stops the grabs.
+const inc = await mcp("incident_save", { title: "Crash US 52", track: "x" });
+sq.prepare("UPDATE posts SET incident_id = ? WHERE id = ?").run(inc.id, a2.id);
+sq.prepare("UPDATE incidents SET status = 'ended' WHERE id = ?").run(inc.id);
+sq.prepare("UPDATE cam_grabs SET at = at - 180000 WHERE post_id = ?").run(a2.id);
+await cron(); assert.equal(grabsOf(a2.id).length, 2);
+sq.prepare("UPDATE incidents SET status = 'open' WHERE id = ?").run(inc.id);
+await cron(); assert.equal(grabsOf(a2.id).length, 3);
 // An old post is no longer grabbed.
 sq.prepare("UPDATE posts SET created_at = created_at - 7200000 WHERE id = ?").run(a2.id);
 sq.prepare("UPDATE cam_grabs SET at = at - 180000 WHERE post_id = ?").run(a2.id);
-await cron(); assert.equal(grabsOf(a2.id).length, 2);
+await cron(); assert.equal(grabsOf(a2.id).length, 3);
 console.log("camgrab ok");

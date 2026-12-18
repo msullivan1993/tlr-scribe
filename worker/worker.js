@@ -3991,7 +3991,7 @@ function imageFetch(env, u, ms, init = {}) {
 }
 // CAMERA FRAME PICKER (review page): "Grab frame" saves the camera's picture at that moment, and while a camera post
 // is new the Worker grabs one by itself every CAMERA_GRAB_EVERY_MINUTES (default 2; 0 = off) for its first
-// CAMERA_GRAB_FOR_MINUTES (default 60), skipping a picture the camera hasn't changed. Frames live in D1 (cam_grabs,
+// CAMERA_GRAB_FOR_MINUTES (default 60) or until its incident ends, skipping a picture the camera hasn't changed. Frames live in D1 (cam_grabs,
 // base64, 30 days, 40 per post; KV's daily write limit is too small for this). A post whose image has camf = <k> is
 // drawn with that saved frame, sent to the image Worker in the request body, so the picture you picked is exactly
 // what Facebook gets, and it never expires to the map. A frame that is gone draws the map.
@@ -4044,14 +4044,15 @@ async function grabCamera(env, postId, img, auto = false) {
   for (const x of extra.results || []) await db.prepare("DELETE FROM cam_grabs WHERE k = ?1").bind(x.k).run();
   return k;
 }
-// Every minute from the cron: grab a frame for each new camera post whose last grab is due.
+// Every minute from the cron: grab a frame for each new camera post whose last grab is due (none once its incident ended).
 async function cameraAutoGrab(env) {
   const every = String(env.CAMERA_GRAB_EVERY_MINUTES ?? "").trim() === "0" ? 0 : envNum(env, "CAMERA_GRAB_EVERY_MINUTES", 2), span = envNum(env, "CAMERA_GRAB_FOR_MINUTES", 60);
   if (!camerasOn(env) || !(every > 0) || !(span > 0) || ["off", "none"].includes(String(env.IMAGE_MAP || "").trim().toLowerCase())) return;
   const db = await grabDb(env);
   const now = Date.now();
   const rows = await db.prepare(`SELECT p.id, p.image, (SELECT MAX(at) FROM cam_grabs g WHERE g.post_id = p.id) AS last FROM posts p
-    WHERE p.created_at > ?1 AND p.state IN ('draft', 'scheduled', 'failed', 'published') AND p.image LIKE '%"cam":"https:%' ORDER BY p.id DESC LIMIT 10`).bind(now - span * 60000).all();
+    WHERE p.created_at > ?1 AND p.state IN ('draft', 'scheduled', 'failed', 'published') AND p.image LIKE '%"cam":"https:%'
+      AND NOT EXISTS (SELECT 1 FROM incidents i WHERE i.id = p.incident_id AND i.status = 'ended') ORDER BY p.id DESC LIMIT 10`).bind(now - span * 60000).all();
   for (const p of rows.results || []) {
     if (p.last && now - p.last < every * 60000 - 20000) continue;
     const img = safeParse(p.image || "null");
