@@ -6,6 +6,7 @@
 //              adds it to every image while its IMAGE_MAP variable is "off".
 //              &cam=<https URL of a traffic camera JPG>&camc=ODOT&camn=<camera's place>: the camera's picture in the map's place (hosts in
 //              CAMERA_HOSTS, default itscameras.dot.state.oh.us; the map when it fails); the main Worker adds it (CAMERA_IMAGES).
+//              POST with &camf=1 (signed only): the body is a grabbed camera frame (JPEG/PNG) drawn in the map's place.
 //              &shape=tall: 4:5 portrait (1080x1350 layout; with map=off, a square text card); the main Worker adds
 //              it while its IMAGE_SHAPE variable is "tall".
 // Returns a 1080x1080 PNG: dark Mapbox map with the incident marked per the 📍 privacy level,
@@ -267,6 +268,9 @@ export default {
     if (url.pathname === "/" || url.pathname === "/health") return new Response("tlr-scribe-imageworker ok\n");
     if (url.pathname !== "/map.png" && url.pathname !== "/lookup" && url.pathname !== "/locate") return new Response("not found\n", { status: 404 });
     if (!env.IMAGE_KEY || !(await authorized(url.searchParams, env))) return new Response("forbidden\n", { status: 403 });
+    // A grabbed camera frame (camf=1): the main Worker sends the frame itself in a POST body. Signed requests only.
+    const posted = request.method === "POST" && url.pathname === "/map.png" && url.searchParams.get("camf") === "1";
+    if (request.method === "POST" && !(posted && url.searchParams.get("sig"))) return new Response("forbidden\n", { status: 403 });
     if (!env.MAPBOX_TOKEN) return new Response("MAPBOX_TOKEN not set\n", { status: 500 });
 
     // Lookup for the review page: every source's answer for an address, marked in or out of the county.
@@ -321,7 +325,7 @@ export default {
     cacheUrl.searchParams.delete("sig");
     const cacheKey = new Request(cacheUrl.toString(), { method: "GET" });
     const cache = caches.default;
-    const hit = await cache.match(cacheKey);
+    const hit = url.searchParams.get("camf") ? null : await cache.match(cacheKey);
     if (hit) return hit;
 
     const p = url.searchParams;
@@ -352,7 +356,15 @@ export default {
       // CAMERA_HOSTS). Any failure draws the map instead. Cached 5 minutes, not 7 days: the picture is live.
       let camera = null, camWhy = "";
       const camUrl = noMap ? "" : String(p.get("cam") || "");
-      if (camUrl) {
+      if (posted && !noMap) {
+        try {
+          const mime = String(request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+          const buf = await request.arrayBuffer();
+          if (!/^image\/(jpeg|png)$/.test(mime)) throw new Error(`frame ${mime}`);
+          if (buf.byteLength < 2000 || buf.byteLength > 5000000) throw new Error(`frame ${buf.byteLength} bytes`);
+          camera = { b64: toBase64(buf), mime, credit: p.get("camc") || "DOT", where: p.get("camn") || "" };
+        } catch (e) { camWhy = String(e && e.message ? e.message : e).slice(0, 80); }
+      } else if (camUrl) {
         try {
           const cu = new URL(camUrl);
           const hosts = String(env.CAMERA_HOSTS || "itscameras.dot.state.oh.us").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
@@ -382,10 +394,10 @@ export default {
         fitTo: { mode: "width", value: Number(env.OUTPUT_WIDTH || 2048) },
       }).render().asPng();
       const res = new Response(png, {
-        headers: { "Content-Type": "image/png", "Cache-Control": `public, max-age=${camUrl ? 300 : 604800}`, "X-Geocoded": encodeURIComponent(found),
-          ...(camUrl ? { "X-Camera": camera ? "used" : `not used: ${camWhy}` } : {}) },
+        headers: { "Content-Type": "image/png", "Cache-Control": `public, max-age=${camUrl && !posted ? 300 : 604800}`, "X-Geocoded": encodeURIComponent(found),
+          ...(camUrl || posted ? { "X-Camera": camera ? "used" : `not used: ${camWhy}` } : {}) },
       });
-      ctx.waitUntil(cache.put(cacheKey, res.clone()));
+      if (!p.get("camf")) ctx.waitUntil(cache.put(cacheKey, res.clone()));
       return res;
     } catch (e) {
       return new Response(`error: ${String(e && e.message ? e.message : e)}\n`, { status: 500 });

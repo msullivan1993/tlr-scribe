@@ -41,6 +41,10 @@ input,select{width:100%;height:48px;padding:0 12px;border-radius:12px;border:1px
 textarea:focus,input:focus,select:focus{outline:2px solid #4c8dff;outline-offset:-2px}
 label{font-size:14px;font-weight:500;display:flex;flex-direction:column;gap:6px}
 h2{margin:6px 0 0;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.grabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.grab{flex-shrink:0;display:flex;flex-direction:column;gap:2px;padding:3px;border-radius:10px;border:2px solid var(--line);background:var(--card);cursor:pointer;font-size:12px;color:var(--muted)}
+.grab img{width:128px;height:72px;object-fit:cover;border-radius:7px;display:block}
+.grab.on{border-color:var(--blue);color:var(--text)}
 .chip{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:12px;color:#c9ced6;margin:0 6px 6px 0}
 .mapimg{width:100%;border-radius:12px;display:block;background:var(--card2);min-height:120px}
 .seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
@@ -528,6 +532,7 @@ async function showPost(id, quiet) {
   $("#main").innerHTML = `
     <div class="box small" id="newer" style="display:none;cursor:pointer;color:var(--fire)" onclick="state.post=null;route()"></div>
     ${img}
+    ${camPicker(p)}
     <div>${p.state === "scheduled" ? `<span class="chip" style="color:var(--fire)">Auto-post at ${esc(p.auto_post_at)}</span>` : ""}
       <span class="chip">${esc(p.state)}</span><span class="chip">Updated ${esc(p.updated)} by ${esc(p.last_by)}</span>
       ${pagesChips(p)}
@@ -574,6 +579,53 @@ async function showPost(id, quiet) {
     window.open("https://x.com/intent/post?text=" + encodeURIComponent(text), "_blank", "noopener");
   };
   if ($("#pull")) $("#pull").onclick = async () => { busy(true); try { await api("pullback", { id: p.id }); toast("Held as a draft"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };
+  camPickerWire(p, busy);
+}
+
+// CAMERA FRAME PICKER: on a post with a traffic camera picture. Grab frame saves the camera's picture now; the frame
+// you pick is exactly the picture that goes out (or, on a live post, replaces the photo or is added as another one).
+function camPicker(p) {
+  const im = p.image || {};
+  if (noImages() || !p.cameras || !/^https:\/\//.test(String(im.cam || ""))) return "";
+  const live = p.state === "published";
+  const grabs = (p.grabs || []).slice().reverse();
+  const status = im.camf ? (live ? "📸 Facebook has the grabbed frame shown above." : "📸 The grabbed frame shown above goes out.")
+    : live ? "Facebook has the camera frame from when the post published. The picture above is the camera live now, so it can differ."
+    : "Live camera: the picture is taken when the post publishes. Grab a frame to choose it yourself.";
+  return `<div class="box" id="campick"><h2 style="margin:0">📷 Camera picture · ${esc(im.camn || "traffic camera")}</h2>
+    <div class="small">${status}</div>
+    ${grabs.length ? `<div class="grabs">${grabs.map((g) => `<button class="grab ${g.k === im.camf ? "on" : ""}" data-k="${esc(g.k)}"><img loading="lazy" alt="Frame from ${esc(g.at)}" src="${API}camgrab?k=${encodeURIComponent(g.k)}"><span>${esc(g.at)}${g.k === im.camf ? " · in use" : ""}</span></button>`).join("")}</div>
+      <div class="small">${live ? "Tap a frame to select it, then choose what to do with it." : "Tap a frame to use it."}</div>` : ""}
+    <div class="row"><button class="btn" id="cgrab">📸 Grab frame</button>${!live && im.camf ? `<button class="btn" id="clive">Live camera</button>` : ""}${!live ? `<button class="btn" id="cmap">🗺️ Use the map</button>` : ""}</div>
+    ${live ? `<div class="row"><button class="btn" id="cadd" disabled>➕ Add as 2nd photo</button><button class="btn" id="cswap" disabled>Replace photo</button></div>
+      <button class="btn" id="caddmap">➕ Add the map as 2nd photo</button>
+      ${p.photo_copy ? `<a class="btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${API}fbphoto?id=${p.id}" download>Download the saved copy of the first photo</a>` : ""}` : ""}
+  </div>`;
+}
+function camPickerWire(p, busy) {
+  if (!$("#campick")) return;
+  const live = p.state === "published";
+  let sel = null;
+  const act = async (body, confirmText, done) => {
+    if (confirmText && !confirm(confirmText)) return;
+    busy(true);
+    try { const r = await api("camera", { id: p.id, version: p.version, ...body }); toast(r.image || done, r.image ? 9000 : 3500); state.post = null; await showPost(p.id); }
+    catch (e) { toast(e.message, 8000); busy(false); }
+  };
+  $("#cgrab").onclick = () => act({ action: "grab" }, null, live ? "Frame grabbed: select it below" : "Frame grabbed: this picture goes out");
+  if ($("#clive")) $("#clive").onclick = () => act({ action: "live" }, null, "Live camera again");
+  if ($("#cmap")) $("#cmap").onclick = () => act({ action: "map" }, null, "The map goes out");
+  document.querySelectorAll("#campick .grab").forEach((b) => (b.onclick = () => {
+    if (!live) return act({ action: "pick", k: b.dataset.k }, null, "Frame picked: this picture goes out");
+    sel = b.dataset.k;
+    document.querySelectorAll("#campick .grab").forEach((x) => x.classList.toggle("on", x === b));
+    $("#cadd").disabled = $("#cswap").disabled = false;
+  }));
+  if (live) {
+    $("#cadd").onclick = () => sel && act({ action: "add", k: sel }, "Add this frame to the Facebook post as a second photo? The current photo stays first (a copy is saved first).", "Photo added");
+    $("#cswap").onclick = () => sel && act({ action: "pick", k: sel }, "Replace the photo on Facebook with this frame? The current photo is removed from the post.", "Photo replaced");
+    $("#caddmap").onclick = () => act({ action: "add" }, "Add the map to the Facebook post as a second photo? The current photo stays first (a copy is saved first).", "Map added");
+  }
 }
 
 const MODES = [["pin", "Pin", "Exact address or intersection: a pin at zoom 18."], ["block", "Block", "A home: a soft circle on the block, no pin."], ["road", "Road", "A road or interstate exit: a wider circle."], ["mile", "MM", "Interstate mile marker: wide circle, zoom 14.5."], ["town", "Town", "Town view, no marker."]];
@@ -628,7 +680,7 @@ async function showFix(id) {
     // picked) while it is still the right one, and picks again otherwise.
     const camSel = $("#f_cam") ? $("#f_cam").value : null;
     if (camSel === "off") o.cam = "off";
-    else if (img.cam && img.cam !== "off") Object.assign(o, { cam: img.cam, camn: img.camn || "", camc: img.camc || "", camt: img.camt || "" });
+    else if (img.cam && img.cam !== "off") Object.assign(o, { cam: img.cam, camn: img.camn || "", camc: img.camc || "", camt: img.camt || "", camf: img.camf || "" });
     for (const k of Object.keys(o)) if (!String(o[k]).trim()) delete o[k];
     return o;
   };
