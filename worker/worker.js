@@ -2673,7 +2673,10 @@ async function d1Cleanup(env) {
       pdb.prepare("DELETE FROM wx_posts WHERE updated_at < ?1").bind(days(30)),
       pdb.prepare("DELETE FROM fb_photo_posts WHERE updated_at < ?1").bind(days(90)),
     ]);
-    await (await grabDb(env)).prepare("DELETE FROM cam_grabs WHERE at < ?1").bind(days(GRAB_DAYS)).run();
+    // Frames no post uses go after 3 days (D1's free plan caps a database at 500 MB); a picked frame stays 30 days.
+    const gdb = await grabDb(env);
+    await gdb.prepare("DELETE FROM cam_grabs WHERE at < ?1").bind(days(GRAB_DAYS)).run();
+    await gdb.prepare(`DELETE FROM cam_grabs WHERE at < ?1 AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = cam_grabs.post_id AND p.image LIKE '%"camf":"' || cam_grabs.k || '"%')`).bind(days(3)).run();
   } catch (e) { console.warn("d1 cleanup: posts tables", String(e)); }
   if (radiosOn(env)) {
     const rdb = await radioDb(env);
@@ -3992,7 +3995,7 @@ function imageFetch(env, u, ms, init = {}) {
 // CAMERA FRAME PICKER (review page): "Grab frame" saves the camera's picture at that moment, and while a camera post
 // is new the Worker grabs one by itself every CAMERA_GRAB_EVERY_MINUTES (default 2; 0 = off) for its first
 // CAMERA_GRAB_FOR_MINUTES (default 60) or until its incident ends, skipping a picture the camera hasn't changed. Frames live in D1 (cam_grabs,
-// base64, 30 days, 40 per post; KV's daily write limit is too small for this). A post whose image has camf = <k> is
+// base64, 40 per post, 3 days unless a post uses one, then 30; KV's daily write limit is too small for this). A post whose image has camf = <k> is
 // drawn with that saved frame, sent to the image Worker in the request body, so the picture you picked is exactly
 // what Facebook gets, and it never expires to the map. A frame that is gone draws the map.
 const GRAB_DAYS = 30, GRAB_MAX = 40;

@@ -171,4 +171,12 @@ await cron(); assert.equal(grabsOf(a2.id).length, 3);
 sq.prepare("UPDATE posts SET created_at = created_at - 7200000 WHERE id = ?").run(a2.id);
 sq.prepare("UPDATE cam_grabs SET at = at - 180000 WHERE post_id = ?").run(a2.id);
 await cron(); assert.equal(grabsOf(a2.id).length, 3);
+// Cleanup: frames no post uses go after 3 days; the frame a post uses stays.
+const inUse = img(d.id).camf;
+sq.prepare("UPDATE cam_grabs SET at = at - 4 * 86400000").run();
+kv.delete("d1clean:last");
+const waits2 = [];
+await W.scheduled({ cron: "* * * * *", scheduledTime: Date.now() }, { ...env, CAMERA_GRAB_EVERY_MINUTES: "0", CLEANUP_MINUTE: "0" }, { waitUntil: (p) => waits2.push(p) });
+await Promise.all(waits2);
+assert.deepEqual(sq.prepare("SELECT k FROM cam_grabs").all().map((x) => x.k), [inUse]);
 console.log("camgrab ok");
