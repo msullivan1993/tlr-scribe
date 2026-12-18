@@ -14,7 +14,9 @@ mkdirSync(join(dir, "local", "roads"), { recursive: true });
 writeFileSync(join(dir, "local", "roads", "test-wv.txt"), [
   "# test roads", "## ROADS", "Sue Terrace", "Shaw Street", "Okera Road", "Main Street", "Sea Lane", "See Lane",
   "Nauvoo-Pond Creek Road", "Pine Creek Road", "Knapp Road", "Concord Drive", "Poplar Street",
+  "Fernville-Tolby Road", "Hollins Creek", "Upper Hollins Creek", "Upper Pine Creek",
   "## ROUTE NUMBERS", "WV 2", "## INTERSECTIONS", "Okera Road & WV 2 = 38.1,-82.1",
+  "Fernville-Tolby Road & Hollins Creek = 38.2,-82.2", "Hollins Creek & Upper Hollins Creek = 38.3,-82.3",
 ].join("\n") + "\n");
 const run = (text) => spawnSync(py, [join(here, "..", "tools", "roadmatch.py"), "test-wv", "-"], { cwd: dir, input: text, encoding: "utf8" }).stdout;
 try {
@@ -44,6 +46,14 @@ try {
   assert.match(r, /no unknown road names found/, r);
   r = run("1200 DOLLAR GENERAL");
   assert.doesNotMatch(r, /after a house number/, r);
+  // 2026-12-17 Prichard: "CENTERVILLE ROAD AND UPPER GRAXTON CREEK ROAD"; the map has only Gragston Creek
+  // meeting Centerville-Prichard Road. The upper stretch of a road that meets it counts as meeting it.
+  r = run("SINGLE VEHICLE MVA FERNVILLE ROAD AND UPPER HOLINS CREEK ROAD VEHICLE ON ITS TOP");
+  assert.match(r, /-> Fernville-Tolby Road .*STRONG .*Upper Hollins Creek \(at Hollins Creek: one road/, r);
+  assert.match(r, /-> Upper Hollins Creek .*STRONG .*meets Fernville-Tolby Road \(at Hollins Creek/, r);
+  // An upper road with no link to the other road is never made to meet it.
+  r = run("TREE DOWN FERNVILLE ROAD AND UPPER PINE CREEK ROAD");
+  assert.doesNotMatch(r, /upper or lower stretch/, r);
   console.log("roadmatch ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

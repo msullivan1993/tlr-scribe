@@ -262,6 +262,12 @@ def phrases(text):
     return out
 
 
+def _upper_lower(name):
+    """"UPPER GRAGSTON CREEK" -> "GRAGSTON CREEK": the upper or lower stretch of one hollow road."""
+    m = re.match(r"^(UPPER|LOWER) (.+)$", name)
+    return m.group(2) if m else None
+
+
 def _meets(name, crossing, cross, route_of):
     """Cross roads this road really meets: an INTERSECTIONS line, or both are names of one route."""
     u = name.upper()
@@ -269,8 +275,19 @@ def _meets(name, crossing, cross, route_of):
     for c in sorted(crossing):
         if c == u:
             continue
+        # UPPER/LOWER STRETCH (2026-12-17, Prichard: dispatch said "Centerville Road and Upper Gragston Creek
+        # Road", but the map names the stretch that meets Centerville-Prichard Road plain "Gragston Creek"):
+        # the cross road's upper or lower stretch counts when it joins the road this one meets.
+        base_c, base_u = _upper_lower(c), _upper_lower(u)
+        via = None
+        if base_c and base_c in cross.get(u, set()) and base_c in cross.get(c, set()):
+            via = base_c
+        elif base_u and base_u in cross.get(c, set()) and base_u in cross.get(u, set()):
+            via = base_u
         if c in cross.get(u, set()):
             out.append(c.title() if not re.match(r"^(KY|US|SR|WV|I) ", c) else c)
+        elif via:
+            out.append(f"{c.title()} (at {via.title()}: one road, its upper or lower stretch)")
         else:
             shared = route_of.get(u, set()) & route_of.get(c, set())
             if shared:
@@ -333,12 +350,15 @@ def match(slug, text, top=3):
     # GREENBOW BOULEVARD") cross-check each other through their best candidates
     for f in found:
         f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of)
-    tops = [(f[2], f[6][0][1].upper()) for f in found if f[6] and f[6][0][0] >= 0.86]
-    for f in found:
-        extra = {name for st, name in tops if st != f[2] and abs(st - f[2]) <= 10}
-        if extra - f[4]:
-            f[4] = f[4] | extra
-            f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of)
+    # twice: a road that only turns STRONG in the first cross-check ("CENTERVILLE ROAD" -> Centerville-Prichard
+    # Road, through Gragston Creek) is then offered back to the road it was named with
+    for _ in range(2):
+        tops = [(f[2], f[6][0][1].upper()) for f in found if f[6] and f[6][0][0] >= 0.86]
+        for f in found:
+            extra = {name for st, name in tops if st != f[2] and abs(st - f[2]) <= 10}
+            if extra - f[4]:
+                f[4] = f[4] | extra
+                f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of)
     by_anchor = {}
     for heard, suf, start, anchor, crossing, has_cross_word, scored in found:
         best = scored[:top]
