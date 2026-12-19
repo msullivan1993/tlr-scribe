@@ -14,7 +14,7 @@ MISSING PERSONS AND ATLs (attempt to locate / BOLO / lookout)
   - Give nothing about condition beyond what the CONTENT RULES allow, and never where the person was found if it is a home or names a person.
   - A search called off without a find: "The search has been called off.", keep the label, and switch the summary to past tense (it ends the incident).
 - An ATL / BOLO alone is NOT a post: skip general lookouts for a person, a stolen or wanted vehicle, a reckless driver, or a warrant.
-- An ATL is used ONLY when it comes from an incident that is (or would be) posted: a hit-and-run or a vehicle leaving a crash, a robbery suspect, a shooting suspect. Add it as an update to that post; if the incident has no post yet and passes the FILTER, start the post with it.
+- An ATL is used ONLY when it comes from an incident that is (or would be) posted: a hit-and-run or a vehicle leaving a crash, a robbery suspect, a shooting suspect. Add it as an update to that post; if the incident has no post yet and passes the FILTER, start the post with it. A BOLO for a shooting or homicide suspect that names where it happened in a covered county always starts the post if there is none (RULES.md HOMICIDES ARE SHOOTINGS): it is never "skipped, ATL alone" or "death investigation".
 - In an ATL update give only what helps the public: vehicle type, color, damage and direction of travel, or a suspect description as allowed in CONTENT RULES. Never a plate, name, date of birth or ID number. No "If you have information, call 911." line (only PUBLIC ALERTS get a call-to-action).
 
 PUBLIC ALERTS (official alerts for a person, and searches started under MISSING PERSONS)

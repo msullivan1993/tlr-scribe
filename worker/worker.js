@@ -4755,7 +4755,7 @@ async function updateLivePost(env, cur, by, newText, note) {
 // SAFETY (not left to the prompt): a scheduled auto-post is checked when it is created and again when it
 // is due. Wording about a death, a LOCKED topic or a phone number, or a county in
 // AUTO_POST_DRAFT_ONLY_COUNTIES (or one missing from AUTO_POST_COUNTIES), keeps it a private draft for the owner. Returns the reason, or null.
-const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
+const AUTO_HOLD_DEATH = /\b(deceased|fatal(ity|ities)?|died|dies|killed|DOA|dead on arrival|coroner|medical examiner|homicide|murder(ed)?|cardiac arrest|CPR|pulseless|code 900|black tag)\b/i;
 // Where the footer starts ("Information is from live scanner..." or "Information is summarized from live scanner..."):
 // checks on the body cut it off, since its promo line carries the page's web address.
 const FOOTER_START = /\nInformation is (?:\w+ )?from live scanner/;
