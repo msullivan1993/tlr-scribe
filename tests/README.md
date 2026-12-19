@@ -19,6 +19,7 @@ nothing leaves your machine.
 | `radios.mjs` | learned radio ID labels: dispatch per talkgroup, unit labels in shadow mode, owner choices, network map |
 | `traffic.mjs` | the traffic_search connector tool: split numbers, same-channel neighbors, symbol candidates, SYMBOL_PATTERN |
 | `camgrab.mjs` | the review page camera frame picker: grab/pick frames, auto grabs from the cron, the photos Facebook has, publish the exact frame, add a second photo to a live post (with a saved copy put back if Facebook drops the first) |
+| `landmarkcam.mjs` | landmark cameras (CAMERA_LANDMARKS): a post naming a landmark gets that camera by name; used in the camera's state, only offered (map goes out) elsewhere, taken up from the review page |
 | `always.mjs` | `CONTEXT=always` (radio batches with no alert) and `CONTEXT_URGENT_WORDS` |
 
 `node tests/serve.mjs` serves the review page with sample posts at http://localhost:8787/review to click through.
