@@ -40,7 +40,8 @@ captions). With no `REEL_WORKER` binding the Reel box doesn't show.
   word. Render re-mutes from the clip's unmuted copy (`<clip>_o.wav`) at those words (`edits.clips[].mutes`). Unmuting a
   suggested name shows a warning. No clip is dropped for privacy any more: you review every reel before uploading.
 - **Trim tool:** each clip has a waveform with drag handles, Play selection, and start/end at the playhead, so a long
-  multi-department tone-out can be cut to the one tone set you want.
+  multi-department tone-out can be cut to the one tone set you want. Split at the playhead and remove a part to keep
+  several parts of one clip (one tone set, then the dispatch voice): `edits.clips[].keeps`, 2 to 8 ranges, gaps cut out.
 - **Make draft:** the reel Worker picks clips from your lines, writes captions and titles and mutes private details,
   then stops. **Edit:** listen to each muted clip, change the headline, badge, title, place and outcome, each clip's
   speaker and caption, untick a clip to leave it out, cut seconds off its start or end. **Render** makes the MP4

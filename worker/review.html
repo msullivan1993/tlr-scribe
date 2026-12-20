@@ -619,7 +619,7 @@ function reelEditor(p, dr, j) {
       <div class="row"><label>Cut from start (s)<input type="number" min="0" step="0.1" data-r0="${esc(c.src)}" value="${x.trim_start || 0}"></label>
         <label>Cut from end (s)<input type="number" min="0" step="0.1" data-r1="${esc(c.src)}" value="${x.trim_end != null ? x.trim_end : c.trim_end_default || 0}"></label></div>
       ${c.added ? `<div class="small">➕ The AI left this line out of its cut; it was added back because you ticked it. Untick Keep to drop it.</div>` : ""}
-      ${c.tone ? `<div class="small">🔔 Dispatch tones. ${c.trim_end_default ? `Cut to the first ${(Number(c.duration) - c.trim_end_default).toFixed(0)} s by default. Drag the handles on the waveform to keep just the tone set you want, then Play selection to check it.` : ""}</div>` : ""}
+      ${c.tone ? `<div class="small">🔔 Dispatch tones. ${c.trim_end_default ? `Cut to the first ${(Number(c.duration) - c.trim_end_default).toFixed(0)} s by default. Drag the handles to keep just the tone set you want. To keep one tone set and then the dispatch voice: Split at the end of the set and again where the voice starts, Remove the middle part, then Play kept parts.` : ""}</div>` : ""}
     </div>`;
   }).join("");
   const body = `<div class="box small">${j.state === "done" ? "Change anything below and render again." : "Draft ready. Listen to each clip, choose what's muted (the [brackets] are suggestions: names, house numbers, phone numbers, plates), fix the captions and titles, untick a clip to leave it out, drag the waveform handles to trim it, then render."} ▬ marks a muted word. A changed caption is spread over the same stretch of speech.</div>
@@ -659,44 +659,73 @@ function reelBrParse(heard, text) {
   [...idx].sort((a, b) => a - b).forEach((i) => { const w = heard[i], l = spans[spans.length - 1]; if (l && Number(w.start) - l.end < 0.15) l.end = Number(w.end); else spans.push({ start: Number(w.start), end: Number(w.end) }); });
   return { spans, idx };
 }
-// TRIM TOOL: the clip's waveform with start and end handles (drag them), mirrored in the Cut boxes.
+// TRIM TOOL: the clip's waveform with the parts kept (blue) and their handles (drag them). Split at the playhead and
+// remove a part to keep, say, one tone set and then the dispatch voice from one long call: the gaps are cut out.
+// The Cut boxes mirror the first part's start and the last part's end.
 function reelWaveHtml(c) {
   return `<div><canvas data-rw="${esc(c.src)}" height="72" style="width:100%;height:72px;touch-action:none;border-radius:8px;background:var(--card);cursor:ew-resize"></canvas>
-    <div class="row" style="margin-top:6px"><button class="rbtn" type="button" data-rwp="${esc(c.src)}">▶ Play selection</button><button class="rbtn" type="button" data-rws="${esc(c.src)}">Start at playhead</button><button class="rbtn" type="button" data-rwe="${esc(c.src)}">End at playhead</button></div></div>`;
+    <div class="small" data-rwi="${esc(c.src)}"></div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"><button class="rbtn" type="button" data-rwp="${esc(c.src)}">▶ Play kept parts</button><button class="rbtn" type="button" data-rwx="${esc(c.src)}">✂️ Split at playhead</button><button class="rbtn" type="button" data-rwd="${esc(c.src)}">🗑 Remove part at playhead</button><button class="rbtn" type="button" data-rws="${esc(c.src)}">Part starts at playhead</button><button class="rbtn" type="button" data-rwe="${esc(c.src)}">Part ends at playhead</button></div></div>`;
 }
-function reelWaveWire(p, el0, dr, onChange) {
+function reelSegLen(src, dur) { const sg = state.reel.segs && state.reel.segs[src]; return sg ? sg.reduce((n, x) => n + x[1] - x[0], 0) : null; }
+function reelWaveWire(p, el0, dr, onChange, ec) {
   const peaks = state.reel.peaks || (state.reel.peaks = {});
+  const segsAll = state.reel.segs = {};
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}.${Math.floor((t % 1) * 10)}`;
   for (const c of dr.clips) {
     const cv = el0.querySelector(`canvas[data-rw="${CSS.escape(c.src)}"]`); if (!cv) continue;
     const dur = Number(c.duration) || 0, q = (a) => el0.querySelector(`[${a}="${CSS.escape(c.src)}"]`);
-    const i0 = q("data-r0"), i1 = q("data-r1"), au = q("data-rpl");
-    const sel = () => { const a = Math.min(dur, Math.max(0, Number(i0.value) || 0)), b = Math.max(a, dur - Math.max(0, Number(i1.value) || 0)); return [a, b]; };
+    const i0 = q("data-r0"), i1 = q("data-r1"), au = q("data-rpl"), info = q("data-rwi");
+    const x = ec.get(c.src) || {};
+    let segs = Array.isArray(x.keeps) && x.keeps.length > 1 ? x.keeps.map((k) => [Number(k.start), Number(k.end)])
+      : [[Math.min(dur, Number(i0.value) || 0), Math.max(0, dur - (Number(i1.value) || 0))]];
+    segsAll[c.src] = segs;
+    const sync = () => { segs.sort((a, b) => a[0] - b[0]); segsAll[c.src] = segs; i0.value = segs[0][0].toFixed(1); i1.value = Math.max(0, dur - segs[segs.length - 1][1]).toFixed(1); };
     const draw = () => {
-      const w = cv.width = Math.max(200, cv.clientWidth * (window.devicePixelRatio || 1)), h = cv.height = 72 * (window.devicePixelRatio || 1), g = cv.getContext("2d");
-      g.clearRect(0, 0, w, h);
-      const pk = peaks[c.src], [a, b] = sel(), xa = (a / dur) * w, xb = (b / dur) * w;
+      const r = window.devicePixelRatio || 1, w = cv.width = Math.max(200, cv.clientWidth * r), h = cv.height = 72 * r, g = cv.getContext("2d");
+      const pk = peaks[c.src], X = (t) => (t / dur) * w, inSeg = (t) => segs.some(([a, b]) => t >= a && t <= b);
       g.fillStyle = "#2a2f38"; g.fillRect(0, 0, w, h);
-      g.fillStyle = "rgba(47,111,237,.18)"; g.fillRect(xa, 0, xb - xa, h);
-      if (pk) { for (let x = 0; x < w; x++) { const v = pk[Math.floor((x / w) * pk.length)] || 0; g.fillStyle = x >= xa && x <= xb ? "#8fb4ff" : "#5b6270"; g.fillRect(x, h / 2 - (v * h) / 2, 1, Math.max(1, v * h)); } }
-      else { g.fillStyle = "#9aa1ab"; g.font = `${12 * (window.devicePixelRatio || 1)}px system-ui`; g.fillText("Loading waveform…", 8, h / 2); }
-      g.fillStyle = "#2f6fed"; g.fillRect(xa - 2, 0, 4, h); g.fillRect(xb - 2, 0, 4, h);
-      if (au && !au.paused) { g.fillStyle = "#fff"; g.fillRect((au.currentTime / dur) * w, 0, 1, h); }
+      g.fillStyle = "rgba(47,111,237,.18)"; for (const [a, b] of segs) g.fillRect(X(a), 0, X(b) - X(a), h);
+      if (pk) for (let px = 0; px < w; px++) { const v = pk[Math.floor((px / w) * pk.length)] || 0; g.fillStyle = inSeg((px / w) * dur) ? "#8fb4ff" : "#5b6270"; g.fillRect(px, h / 2 - (v * h) / 2, 1, Math.max(1, v * h)); }
+      else { g.fillStyle = "#9aa1ab"; g.font = `${12 * r}px system-ui`; g.fillText("Loading waveform…", 8, h / 2); }
+      g.fillStyle = "#2f6fed"; for (const [a, b] of segs) { g.fillRect(X(a) - 2, 0, 4, h); g.fillRect(X(b) - 2, 0, 4, h); }
+      if (au && au.currentTime) { g.fillStyle = "#fff"; g.fillRect(X(au.currentTime), 0, 1, h); }
+      if (info) info.textContent = `Keeping ${segs.map(([a, b]) => `${mmss(a)}–${mmss(b)}`).join(" + ")} · ${(segs.reduce((n, [a, b]) => n + b - a, 0)).toFixed(1)} s of ${dur.toFixed(1)} s`;
     };
-    const set = (a, b) => { i0.value = Math.max(0, a).toFixed(1); i1.value = Math.max(0, dur - b).toFixed(1); draw(); onChange(); };
+    const changed = () => { sync(); draw(); onChange(); };
+    const at = () => (au ? Math.min(dur, au.currentTime || 0) : 0);
+    const segAt = (t) => { let k = segs.findIndex(([a, b]) => t >= a && t <= b); if (k < 0) k = segs.map(([a, b]) => Math.min(Math.abs(t - a), Math.abs(t - b))).reduce((m, d, i, all) => (d < all[m] ? i : m), 0); return k; };
     let drag = null;
     const tAt = (ev) => { const r = cv.getBoundingClientRect(); return Math.min(dur, Math.max(0, ((ev.clientX - r.left) / r.width) * dur)); };
-    cv.addEventListener("pointerdown", (ev) => { const t = tAt(ev), [a, b] = sel(); drag = Math.abs(t - a) <= Math.abs(t - b) ? 0 : 1; cv.setPointerCapture(ev.pointerId); cv.dispatchEvent(new PointerEvent("pointermove", ev)); });
-    cv.addEventListener("pointermove", (ev) => { if (drag == null) return; const t = tAt(ev), [a, b] = sel(); drag === 0 ? set(Math.min(t, b - 0.5), b) : set(a, Math.max(t, a + 0.5)); });
-    cv.addEventListener("pointerup", () => { drag = null; });
-    i0.addEventListener("input", draw); i1.addEventListener("input", draw);
-    let stopAt = null;
-    if (au) au.addEventListener("timeupdate", () => { draw(); if (stopAt != null && au.currentTime >= stopAt) { au.pause(); stopAt = null; } });
-    q("data-rwp").onclick = () => { if (!au) return; const [a, b] = sel(); au.currentTime = a; stopAt = b; au.play(); };
-    q("data-rws").onclick = () => { if (au) { const [, b] = sel(); set(Math.min(au.currentTime, b - 0.5), b); } };
-    q("data-rwe").onclick = () => { if (au) { const [a] = sel(); set(a, Math.max(au.currentTime, a + 0.5)); } };
+    cv.addEventListener("pointerdown", (ev) => {
+      const t = tAt(ev); let best = null;
+      segs.forEach(([a, b], k) => { for (const [e, v] of [[0, a], [1, b]]) { const d = Math.abs(t - v); if (!best || d < best.d) best = { k, e, d }; } });
+      drag = best; cv.setPointerCapture(ev.pointerId);
+    });
+    cv.addEventListener("pointermove", (ev) => {
+      if (!drag) return; drag.moved = true; const t = tAt(ev), sg = segs[drag.k], prev = segs[drag.k - 1], next = segs[drag.k + 1];
+      if (drag.e === 0) sg[0] = Math.max(prev ? prev[1] : 0, Math.min(t, sg[1] - 0.3)); else sg[1] = Math.min(next ? next[0] : dur, Math.max(t, sg[0] + 0.3));
+      changed();
+    });
+    let moved = false;
+    cv.addEventListener("pointerup", () => { moved = !!(drag && drag.moved); drag = null; });
+    cv.addEventListener("click", (ev) => { if (au && !moved) { au.currentTime = tAt(ev); draw(); } moved = false; });
+    const fromBoxes = () => { segs[0][0] = Math.min(segs[0][1] - 0.3, Math.max(0, Number(i0.value) || 0)); const l = segs[segs.length - 1]; l[1] = Math.max(l[0] + 0.3, dur - Math.max(0, Number(i1.value) || 0)); segsAll[c.src] = segs; draw(); };
+    i0.addEventListener("input", fromBoxes); i1.addEventListener("input", fromBoxes);
+    let play = null;
+    if (au) au.addEventListener("timeupdate", () => {
+      draw(); if (!play) return;
+      const cur = segs[play.k];
+      if (!cur || au.currentTime >= cur[1]) { play.k++; if (play.k >= segs.length) { au.pause(); play = null; } else au.currentTime = segs[play.k][0]; }
+    });
+    q("data-rwp").onclick = () => { if (!au) return; play = { k: 0 }; au.currentTime = segs[0][0]; au.play(); };
+    q("data-rwx").onclick = () => { const t = at(), k = segs.findIndex(([a, b]) => t > a + 0.3 && t < b - 0.3); if (k < 0) return toast("Move the playhead inside a blue part first (click the waveform or play it)."); segs.splice(k, 1, [segs[k][0], t], [t, segs[k][1]]); changed(); };
+    q("data-rwd").onclick = () => { if (segs.length < 2) return toast("Split first: the last part can't be removed (untick Keep to drop the clip)."); segs.splice(segAt(at()), 1); changed(); };
+    q("data-rws").onclick = () => { const t = at(), k = segAt(t), prev = segs[k - 1]; segs[k][0] = Math.max(prev ? prev[1] : 0, Math.min(t, segs[k][1] - 0.3)); changed(); };
+    q("data-rwe").onclick = () => { const t = at(), k = segAt(t), next = segs[k + 1]; segs[k][1] = Math.min(next ? next[0] : dur, Math.max(t, segs[k][0] + 0.3)); changed(); };
     draw();
     if (!peaks[c.src] && au) fetch(au.src).then((r) => r.arrayBuffer()).then((buf) => new (window.AudioContext || window.webkitAudioContext)().decodeAudioData(buf)).then((ab) => {
-      const d = ab.getChannelData(0), n = 600, step = Math.max(1, Math.floor(d.length / n)), out = [];
+      const d = ab.getChannelData(0), n = 800, step = Math.max(1, Math.floor(d.length / n)), out = [];
       let top = 0; for (let i = 0; i < n; i++) { let m = 0; for (let k = i * step; k < Math.min(d.length, (i + 1) * step); k++) m = Math.max(m, Math.abs(d[k])); out.push(m); top = Math.max(top, m); }
       peaks[c.src] = out.map((v) => (top ? v / top : 0)); draw();
     }).catch(() => {});
@@ -719,13 +748,14 @@ function reelEditorWire(p) {
     for (const c of dr.clips) {
       const k = el0.querySelector(`[data-rk="${CSS.escape(c.src)}"]`); if (!k || !k.checked) continue;
       const v = (a) => Number((el0.querySelector(`[${a}="${CSS.escape(c.src)}"]`) || {}).value) || 0;
-      t += Math.max(0, Number(c.duration) - v("data-r0") - v("data-r1")); n++;
+      const sl = reelSegLen(c.src); t += sl != null ? sl : Math.max(0, Number(c.duration) - v("data-r0") - v("data-r1")); n++;
     }
     const o = $("#reeldraftlen"); if (o) o.textContent = `Kept: ${n} clips · ${Math.round(t)} s of audio, about ${Math.round(t + 10 + n * 0.3)} s with the intro and end card.`;
   };
   el0.querySelectorAll("[data-rk],[data-r0],[data-r1]").forEach((x) => x.addEventListener("input", len));
   len();
-  reelWaveWire(p, el0, dr, len);
+  reelWaveWire(p, el0, dr, len, new Map(((state.reel.d.job && state.reel.d.job.edits && state.reel.d.job.edits.clips) || []).map((c) => [c.src, c])));
+  len();
   // A suggested name taken out of its brackets: a warning, it's the owner's call.
   const nameCheck = (t) => {
     const c = dr.clips.find((x) => x.src === t.dataset.rm), o = el0.querySelector(`[data-rmw="${CSS.escape(t.dataset.rm)}"]`); if (!c || !o) return;
@@ -743,7 +773,8 @@ function reelEditorWire(p) {
       const src = x.dataset.rk, at = (a) => q(`[${a}="${CSS.escape(src)}"]`);
       const c = dr.clips.find((y) => y.src === src), m = at("data-rm");
       const mutes = m && c && c.heard && m.value !== m.dataset.auto ? reelBrParse(c.heard, m.value).spans : undefined;
-      edits.clips.push({ src, keep: x.checked, speaker: at("data-rs").value, text: at("data-rt").value, trim_start: Number(at("data-r0").value) || 0, trim_end: Number(at("data-r1").value) || 0, ...(mutes ? { mutes } : {}) });
+      edits.clips.push({ src, keep: x.checked, speaker: at("data-rs").value, text: at("data-rt").value, trim_start: Number(at("data-r0").value) || 0, trim_end: Number(at("data-r1").value) || 0, ...(mutes ? { mutes } : {}),
+        ...(state.reel.segs && state.reel.segs[src] && state.reel.segs[src].length > 1 ? { keeps: state.reel.segs[src].map(([a, b]) => ({ start: +a.toFixed(2), end: +b.toFixed(2) })) } : {}) });
     });
     if (edits.clips.filter((c) => c.keep).length < 2) return toast("Keep 2 or more clips.");
     b.disabled = true;
@@ -827,7 +858,7 @@ function drawReel(p) {
   const editor = d.draft && j && ["review", "done"].includes(j.state) ? reelEditor(p, d.draft, j) : "";
   const picker = `<div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most (tones don't count). The reel shows only those.
       ${d.audio_api ? "The ticked calls' audio is pulled from ThinLine when you press Make draft; nothing to upload." : "ThinLine audio is off (REEL_AUDIO=off, or no TLR_HOST/TLR_API_KEY): download each ticked call from ThinLine and add its file here."}
-      House numbers, phone numbers, plates, dates of birth and names are muted before the video is made.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Not every line fits: narrow the time or turn channels off." : ""}</div>
+      Names, house numbers, phone numbers, plates and dates of birth are marked in [brackets] on the draft: you choose what stays muted.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Not every line fits: narrow the time or turn channels off." : ""}</div>
     ${reelFind(d, active)}
     ${d.lines && d.lines.length ? lines : `<div class="box small">No saved radio traffic for this post's time (saved traffic is kept for D1_KEEP_DAYS days).</div>`}
     <div class="small" id="reellen"></div>
