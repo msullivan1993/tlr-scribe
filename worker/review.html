@@ -795,7 +795,8 @@ function reelFind(d, active) {
       <div class="row"><label>From<input type="datetime-local" id="rwfrom" value="${reelLocal(w.from)}" ${active ? "disabled" : ""}></label><label>To<input type="datetime-local" id="rwto" value="${reelLocal(w.to)}" ${active ? "disabled" : ""}></label></div>
       <div class="row"><button class="rbtn" type="button" data-rwq="-30" ${active ? "disabled" : ""}>Start 30 min earlier</button><button class="rbtn" type="button" data-rwq="60" ${active ? "disabled" : ""}>End 1 h later</button></div>
       <div style="max-height:240px;overflow-y:auto;border:1px solid var(--line2);border-radius:10px;padding:4px">${ch.length ? ch.map((c) => `<label class="sxck" style="padding:4px 6px"><input type="checkbox" data-rwc="${esc(c.key)}" ${c.on ? "checked" : ""} ${c.law || active ? "disabled" : ""}><span>${esc(c.channel)} <span class="small">· ${c.n}${c.law ? " · law: never used" : ""}</span></span></label>`).join("") : `<div class="small" style="padding:6px">No saved channels in this window yet: widen it and press Find calls.</div>`}</div>
-      ${w.custom ? `<div class="small">${w.pull_error ? `⚠️ ${esc(w.pull_error)}: only saved traffic is shown.` : `${w.pulled} call${w.pulled === 1 ? "" : "s"} pulled from ThinLine for this window.`}</div>` : ""}
+      ${w.custom ? `<div class="small">${w.pull_error ? `⚠️ ${esc(w.pull_error)}: only saved traffic is shown.` : `${w.pulled} call${w.pulled === 1 ? "" : "s"} pulled from ThinLine for this window${w.last_pulled ? `, the last at ${esc(w.last_pulled)}` : ""}.`} ${w.last_line ? `Latest line on the channels that are on: ${esc(w.last_line)}.` : ""}</div>` : ""}
+      ${d.cut ? `<div class="small" style="color:var(--crash)">${d.total} lines in this window: every tagged line, alert and ThinLine call is listed, plus some of the rest. Turn channels off or narrow the time to see them all.</div>` : ""}
       <div class="row"><button class="btn primary" type="button" id="rwfind" ${active ? "disabled" : ""}>Find calls</button>${w.custom || ch.some((c) => c.on === false && !c.law) ? `<button class="btn" type="button" id="rwreset" ${active ? "disabled" : ""}>Reset</button>` : ""}</div>
     </div></details>`;
 }
@@ -858,7 +859,7 @@ function drawReel(p) {
   const editor = d.draft && j && ["review", "done"].includes(j.state) ? reelEditor(p, d.draft, j) : "";
   const picker = `<div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most (tones don't count). The reel shows only those.
       ${d.audio_api ? "The ticked calls' audio is pulled from ThinLine when you press Make draft; nothing to upload." : "ThinLine audio is off (REEL_AUDIO=off, or no TLR_HOST/TLR_API_KEY): download each ticked call from ThinLine and add its file here."}
-      Names, house numbers, phone numbers, plates and dates of birth are marked in [brackets] on the draft: you choose what stays muted.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Not every line fits: narrow the time or turn channels off." : ""}</div>
+      Names, house numbers, phone numbers, plates and dates of birth are marked in [brackets] on the draft: you choose what stays muted.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? ` ${d.total} lines: some plain lines are hidden (see 🔎 Time and channels).` : ""}</div>
     ${reelFind(d, active)}
     ${d.lines && d.lines.length ? lines : `<div class="box small">No saved radio traffic for this post's time (saved traffic is kept for D1_KEEP_DAYS days).</div>`}
     <div class="small" id="reellen"></div>
