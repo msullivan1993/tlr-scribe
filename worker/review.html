@@ -659,12 +659,16 @@ function drawReel(p) {
       <label class="sxck" style="padding:0"><input type="checkbox" data-rl="${esc(l.id)}" ${on ? "checked" : ""} ${l.law || active ? "disabled" : ""}>
         <span><b>${esc(l.when)}</b> · ${esc(l.channel)}${l.tag ? ` <span class="chip">${esc(l.tag)}</span>` : ""}${l.law ? ` <span class="chip">law channel: never used</span>` : ""}</span></label>
       <div class="small">${esc(String(l.text).slice(0, 300))}</div>
-      ${on ? `<div class="small">${has(l.id) ? "✅ Audio saved · replace: " : d.audio_api ? "Audio: from ThinLine when you make the reel, or add a file: " : "Audio: "}<input type="file" accept="audio/*,.wav,.mp3,.m4a" data-ra="${esc(l.id)}" ${active ? "disabled" : ""} style="height:auto;padding:6px"></div>` : ""}
+      ${on ? (() => {
+        const input = `<input type="file" accept="audio/*,.wav,.mp3,.m4a" data-ra="${esc(l.id)}" ${active ? "disabled" : ""} style="height:auto;padding:6px">`;
+        const note = has(l.id) ? "✅ Your file is used for this line" : d.audio_api ? "🎧 Audio comes from ThinLine automatically" : "Audio: add this call's file";
+        return d.audio_api || has(l.id) ? `<div class="small">${note} · <details style="display:inline"><summary style="display:inline;cursor:pointer;text-decoration:underline">${has(l.id) ? "replace" : "use a file instead"}</summary>${input}</details></div>` : `<div class="small">${note}: ${input}</div>`;
+      })() : ""}
     </div>`;
   }).join("");
   const editor = d.draft && j && ["review", "done"].includes(j.state) ? reelEditor(p, d.draft, j) : "";
   const picker = `<div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most. The reel shows only those.
-      ${d.audio_api ? "Each ticked call's audio comes from ThinLine; add a file only to replace one." : "Download each ticked call from ThinLine and add its file here (REEL_AUDIO is off or ThinLine isn't set up)."}
+      ${d.audio_api ? "The ticked calls' audio is pulled from ThinLine when you press Make draft; nothing to upload." : "ThinLine audio is off (REEL_AUDIO=off, or no TLR_HOST/TLR_API_KEY): download each ticked call from ThinLine and add its file here."}
       House numbers, phone numbers, plates, dates of birth and names are muted before the video is made.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Only the first 150 lines are shown." : ""}</div>
     ${d.lines && d.lines.length ? lines : `<div class="box small">No saved radio traffic for this post's time (saved traffic is kept for D1_KEEP_DAYS days).</div>`}
     <button class="${editor ? "btn" : "btn primary"}" id="reelgo" ${n < 2 || n > d.max || missing || active ? "disabled" : ""}>${active ? "Working on the reel…" : n < 2 ? "Tick 2 or more lines" : missing ? `Add audio for ${missing} line${missing > 1 ? "s" : ""}` : `${editor ? "Start over: new draft" : "Make draft"} from ${n} lines`}</button>`;
