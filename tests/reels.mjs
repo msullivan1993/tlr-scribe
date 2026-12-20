@@ -128,6 +128,9 @@ audioStatus = 200;
 // Hear a line before the draft: the first play pulls the call from ThinLine and keeps it.
 let lh; [st, out, lh] = await rv(`reel/lineaudio?id=${d.id}&line=${picks[3]}`, null, { "X-Scribe": "" });
 assert.equal(st, 200); assert.equal(lh.get("Content-Type"), "audio/wav"); assert.equal(clips.get(`${d.id}/${picks[3]}.wav`), 4);
+assert.equal(lh.get("Accept-Ranges"), "bytes");
+[st, out, lh] = await rv(`reel/lineaudio?id=${d.id}&line=${picks[0]}`, null, { "X-Scribe": "", Range: "bytes=0-1" });
+assert.equal(st, 206, "Safari's range probe gets a 206"); assert.equal(lh.get("Content-Range"), "bytes 0-1/2");
 [st, out] = await rv(`reel/lineaudio?id=${d.id}&line=${picks[0]}`); assert.equal(st, 200, "an uploaded file plays too");
 [st, out] = await rv(`reel/lineaudio?id=${d.id}&line=${law.id}`); assert.equal(st, 404, "never a law channel");
 clips.delete(`${d.id}/${picks[3]}.wav`);

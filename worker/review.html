@@ -622,6 +622,15 @@ function reelEditor(p, dr, j) {
     <button class="btn primary" id="reelrender">${j.state === "done" ? "Render again" : "Render reel"}</button>`;
   return j.state === "done" ? `<details class="sxg"><summary>Edit and render again</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${body}</div></details>` : `<div style="display:flex;flex-direction:column;gap:10px">${body}</div>`;
 }
+// A player that can't play says why (ThinLine had no audio, the call wasn't found, the key lacks the Audio grant...).
+function reelAudioErrors(el) {
+  el.querySelectorAll("audio").forEach((au) => au.addEventListener("error", async () => {
+    if (au.nextElementSibling && au.nextElementSibling.classList.contains("auderr")) return;
+    let why = "This audio can't be played.";
+    try { const r = await fetch(au.currentSrc || au.src, { headers: { "X-Scribe": "1" } }); const j = await r.clone().json().catch(() => null); if (j && j.error) why = j.error; else if (r.ok) why = "Your browser can't play this file (" + (r.headers.get("Content-Type") || "unknown type") + ")."; } catch {}
+    const d = document.createElement("div"); d.className = "small auderr"; d.style.color = "var(--red)"; d.textContent = why; au.after(d);
+  }));
+}
 function reelEditorWire(p) {
   const b = $("#reelrender"); if (!b) return;
   b.onclick = async () => {
@@ -676,6 +685,7 @@ function drawReel(p) {
     <button class="${editor ? "btn" : "btn primary"}" id="reelgo" ${n < 2 || n > d.max || missing || active ? "disabled" : ""}>${active ? "Working on the reel…" : n < 2 ? "Tick 2 or more lines" : missing ? `Add audio for ${missing} line${missing > 1 ? "s" : ""}` : `${editor ? "Start over: new draft" : "Make draft"} from ${n} lines`}</button>`;
   el.innerHTML = `<h2>🎬 Reel</h2>${job}${editor}${editor || active ? `<details class="sxg"><summary>${editor ? "Start over with other lines" : "Lines"}</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${picker}</div></details>` : picker}`;
   reelEditorWire(p);
+  reelAudioErrors(el);
   el.querySelectorAll("textarea[data-rx]").forEach((t) => t.oninput = () => { texts[t.dataset.rx] = t.value; });
   el.querySelectorAll("input[data-rl]").forEach((c) => c.onchange = () => { c.checked ? picks.add(c.dataset.rl) : picks.delete(c.dataset.rl); drawReel(p); });
   el.querySelectorAll("input[data-ra]").forEach((f) => f.onchange = async () => {
