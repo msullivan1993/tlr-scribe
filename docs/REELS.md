@@ -16,9 +16,15 @@ captions). With no `REEL_WORKER` binding the Reel box doesn't show.
 - Lists the post's radio lines from saved traffic (20 minutes before the post to 30 minutes after its last change, at
   most 6 hours; only the channels its tracking record names, when it names any). Saved traffic is kept
   `D1_KEEP_DAYS` days, so make a reel within that time.
+- **Time and channels** (🔎 on the Reel box, `POST /review/api/reel/window`): set your own window (radio time, up to
+  12 hours, within two days of the post) and turn channels on or off. Law channels are listed but always off. **Find
+  calls** also pulls the window's calls from ThinLine `/transcripts` (systemRefs + talkgroupRefs of the channels that
+  are on, `order=asc`, up to 600 calls, kept with the window), so a call the saved traffic missed, such as the official
+  clearing after the incident timed out, can be picked; a pulled call that matches a saved line only lends it its call
+  ID. Reset goes back to the post's own time and channels.
 - Preselects the first dispatch, the first size-up, the first "under control" and the last clearing line. You pick
-  2 to `REEL_MAX_CLIPS` (default 8) lines. Lines on law channels (`REEL_LAW_CHANNELS`, a regular expression on the
-  channel name; default matches PD, police, sheriff, SO, deputy, trooper, state police, patrol...) can't be picked.
+  2 to `REEL_MAX_CLIPS` (default 15, at most 20) spoken lines; tones don't count. Law channels (`REEL_LAW_CHANNELS`, a regular expression on the
+  channel name; default matches PD, police, sheriff, SO, deputy, trooper, state police, patrol...) are never listed or used.
 - **Audio:** with ThinLine's `GET /api/public/v1/calls/{id}/audio` (key with the **Audio** grant), each picked line's
   call is found again on `/transcripts` (same system/talkgroup ref, within the line's minute, closest transcript) and
   its WAV is fetched when you make the draft (or the first time you play the line on the Reel box). Each ticked line has

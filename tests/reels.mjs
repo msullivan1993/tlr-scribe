@@ -56,16 +56,20 @@ sq.prepare("UPDATE posts SET state = 'published', published_at = ? WHERE id = ?"
 [st, out] = await rv("reel?id=" + d.id);
 assert.equal(out.why, null);
 assert.equal(out.filtered, true, "only the channels the tracking record names");
-assert.equal(out.lines.length, 5);
-assert.ok(!out.lines.some((l) => /Other Fire Ops/.test(l.channel)));
-const law = out.lines.find((l) => /Sheriff/.test(l.channel)); assert.equal(law.law, true);
+assert.equal(out.lines.length, 4, "the law channel's lines are not listed");
+assert.ok(!out.lines.some((l) => /Other Fire Ops|Sheriff/.test(l.channel)));
+const lawCh = out.channels.find((c) => /Sheriff/.test(c.channel)); assert.equal(lawCh.law, true); assert.equal(lawCh.on, false);
+assert.equal(out.channels.find((c) => /Other Fire Ops/.test(c.channel)).on, false, "off: not in the tracking record");
+assert.equal(out.channels.find((c) => /Example Fire Dispatch/.test(c.channel)).on, true);
+assert.equal(out.window.custom, false);
+const law = { id: "lnotalawline" };
 const byTag = Object.fromEntries(out.lines.filter((l) => l.tag).map((l) => [l.tag, l.id]));
 assert.deepEqual(Object.keys(byTag).sort(), ["clearing", "control", "dispatch", "size-up"]);
 assert.equal(out.picks.length, 4); assert.ok(!out.picks.includes(law.id));
 const picks = out.picks;
 
 // Uploads: law channel refused, a bad type refused, a cross-site upload refused, then the four picks.
-[st, out] = await up(`reel/clip?id=${d.id}&line=${law.id}&ext=wav`, [1, 2]); assert.equal(st, 400); assert.match(out.error, /Law channel/);
+[st, out] = await up(`reel/clip?id=${d.id}&line=${law.id}&ext=wav`, [1, 2]); assert.equal(st, 400);
 [st, out] = await up(`reel/clip?id=${d.id}&line=${picks[0]}&ext=exe`, [1, 2]); assert.equal(st, 400);
 [st, out] = await up(`reel/clip?id=${d.id}&line=${picks[0]}&ext=wav`, [1, 2], { "X-Scribe": "" }); assert.equal(st, 403);
 [st, out] = await rv("reel/start", { id: d.id, lines: picks }); assert.equal(st, 400); assert.match(out.error, /No audio yet/);
@@ -172,6 +176,41 @@ const tj = jobs[jobs.length - 1].incident;
 assert.equal(tj.tones.length, 1); assert.equal(tj.tones[0].label, "Dispatch tones"); assert.match(tj.tones[0].startedAt, /T19:59:00-05:00$/);
 assert.equal(tj.transmissions.length, 2, "the tones are not a transmission");
 assert.ok(tlrCalls.includes("/api/public/v1/calls/777/audio?format=wav")); assert.equal(tlrCalls.filter((x) => x.includes("transcripts")).length, 2, "no lookup for the tone call");
+// FIND MORE CALLS: the owner's window (radio time) to 9:30 PM pulls the window's calls from ThinLine on the channels
+// that are on: the late clearing shows up "from ThinLine", a call the saved traffic has only lends its call ID, and
+// law stays off even when asked for. Turning a channel on adds its lines; Reset goes back to the post's own time.
+sq.prepare("UPDATE items SET created_at = ? WHERE kind = 'context'").run(Date.UTC(2026, 11, 20, 1, 30));
+const et = (h, m) => Date.UTC(2026, 11, 20, h + 5 - 24, m); // Dec 19, h:m PM Eastern
+tlrCalls.length = 0;
+globalThis.fetch = async (u) => { const url = new URL(String(u)); tlrCalls.push(url.pathname + url.search);
+  if (url.pathname.endsWith("/transcripts")) return Response.json({ results: [
+    { callId: 951, timestamp: et(20, 20) + 9000, systemRef: 9, talkgroupRef: 11, systemLabel: "Example County", talkgroupLabel: "Example Fire Dispatch", transcript: "Command to dispatch, fire is under control" },
+    { callId: 960, timestamp: et(21, 12), systemRef: 9, talkgroupRef: 11, systemLabel: "Example County", talkgroupLabel: "Example Fire Dispatch", transcript: "Command is terminating command, all units are clear of the scene" },
+    { callId: 961, timestamp: et(21, 14), systemRef: 9, talkgroupRef: 12, systemLabel: "Example County", talkgroupLabel: "Example Sheriff", transcript: "Sheriff unit clear" }] });
+  return new Response("{}"); };
+env.TLR_HOST = "https://tlr.example"; env.TLR_API_KEY = "k";
+[st, out] = await rv("reel/window", { id: d.id, from: et(21, 0), to: et(20, 0) }); assert.equal(st, 400, "start before end");
+[st, out] = await rv("reel/window", { id: d.id, from: et(8, 0) - 86400000 * 3, to: et(9, 0) - 86400000 * 3 }); assert.equal(st, 400, "near the post only");
+[st, out] = await rv("reel/window", { id: d.id, from: et(19, 55), to: et(21, 30), chans: { "9/12": true }, find: true });
+assert.equal(st, 200, JSON.stringify(out)); assert.equal(out.pulled, 2); assert.equal(out.error, null);
+const tq2 = tlrCalls.find((x) => x.includes("/transcripts"));
+assert.match(tq2, /systemRefs=9&talkgroupRefs=11&/, "only the channels that are on, never law"); assert.match(tq2, /order=asc/);
+[st, out] = await rv("reel?id=" + d.id);
+assert.equal(out.window.custom, true); assert.equal(out.window.pulled, 2);
+const late = out.lines.find((l) => l.tlr);
+assert.ok(late, "the late clearing is listed"); assert.equal(late.call_id, "960"); assert.equal(late.when, "Dec 19, 9:12 PM"); assert.equal(late.tag, "clearing");
+assert.equal(out.lines.find((l) => /under control/.test(l.text) && !l.tlr).call_id, "951", "a saved line gets the pulled call's ID");
+assert.equal(out.lines.filter((l) => /under control/.test(l.text)).length, 1, "no duplicate");
+assert.ok(!out.lines.some((l) => /Sheriff/.test(l.channel)), "law stays off");
+[st, out] = await rv("reel/window", { id: d.id, chans: { "9/13": true } }); assert.equal(st, 200);
+[st, out] = await rv("reel?id=" + d.id);
+assert.ok(out.lines.some((l) => /Other Fire Ops/.test(l.channel)), "a channel turned on"); assert.ok(out.lines.some((l) => l.tlr), "the window is kept");
+[st, out] = await rv("reel/window", { id: d.id, from: et(20, 30), to: et(21, 30) });
+[st, out] = await rv("reel?id=" + d.id);
+assert.ok(!out.lines.some((l) => /structure fire on Example Road/.test(l.text)), "lines before the window are left out");
+sq.prepare("UPDATE items SET created_at = ? WHERE kind = 'context'").run(now);
+[st, out] = await rv("reel/window", { id: d.id, reset: true });
+[st, out] = await rv("reel?id=" + d.id); assert.equal(out.window.custom, false); assert.equal(out.lines.length, 5, "the four lines plus the tone-out saved since");
 delete env.TLR_HOST; delete env.TLR_API_KEY;
 delete env.REEL_WORKER;
 [st, out] = await rv("post?id=" + d.id); assert.equal(out.reels, false);

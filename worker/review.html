@@ -614,10 +614,12 @@ function reelEditor(p, dr, j) {
       <label>Caption<textarea data-rt="${esc(c.src)}" style="min-height:90px">${esc(x.text != null ? x.text : c.text)}</textarea></label>
       <div class="row"><label>Cut from start (s)<input type="number" min="0" step="0.1" data-r0="${esc(c.src)}" value="${x.trim_start || 0}"></label>
         <label>Cut from end (s)<input type="number" min="0" step="0.1" data-r1="${esc(c.src)}" value="${x.trim_end != null ? x.trim_end : c.trim_end_default || 0}"></label></div>
+      ${c.added ? `<div class="small">➕ The AI left this line out of its cut; it was added back because you ticked it. Untick Keep to drop it.</div>` : ""}
       ${c.tone ? `<div class="small">🔔 Dispatch tones. ${c.trim_end_default ? `Cut to the first ${(Number(c.duration) - c.trim_end_default).toFixed(0)} s (about one set); lower "Cut from end" to keep more.` : ""}</div>` : ""}
     </div>`;
   }).join("");
   const body = `<div class="box small">${j.state === "done" ? "Change anything below and render again." : "Draft ready. Listen to each clip (private details are already muted), fix the captions and titles, untick a clip to leave it out, cut its start or end, then render."} ▬ marks a muted word. A changed caption is spread over the same stretch of speech.</div>
+    <div class="small" id="reeldraftlen"></div>
     ${field("hook", "Headline", 48)}${field("badge", "Badge", 24)}${field("title", "Title", 60)}${field("place", "Place", 34)}${field("outcome", "Outcome", 120)}
     ${clips}
     <button class="btn primary" id="reelrender">${j.state === "done" ? "Render again" : "Render reel"}</button>`;
@@ -634,6 +636,18 @@ function reelAudioErrors(el) {
 }
 function reelEditorWire(p) {
   const b = $("#reelrender"); if (!b) return;
+  const dr = state.reel.d.draft, el0 = $("#reelbox");
+  const len = () => {
+    let t = 0, n = 0;
+    for (const c of dr.clips) {
+      const k = el0.querySelector(`[data-rk="${CSS.escape(c.src)}"]`); if (!k || !k.checked) continue;
+      const v = (a) => Number((el0.querySelector(`[${a}="${CSS.escape(c.src)}"]`) || {}).value) || 0;
+      t += Math.max(0, Number(c.duration) - v("data-r0") - v("data-r1")); n++;
+    }
+    const o = $("#reeldraftlen"); if (o) o.textContent = `Kept: ${n} clips · ${Math.round(t)} s of audio, about ${Math.round(t + 10 + n * 0.3)} s with the intro and end card.`;
+  };
+  el0.querySelectorAll("[data-rk],[data-r0],[data-r1]").forEach((x) => x.addEventListener("input", len));
+  len();
   b.onclick = async () => {
     const el = $("#reelbox"), q = (sel) => el.querySelector(sel);
     const edits = { clips: [] };
@@ -646,6 +660,46 @@ function reelEditorWire(p) {
     b.disabled = true;
     try { await api("reel/render", { id: p.id, edits }); toast("Rendering: a few minutes"); await reelBox(p, true); }
     catch (e) { toast(e.message, 7000); b.disabled = false; }
+  };
+}
+// FIND MORE CALLS: a time window of the owner's own (radio time, up to 12 hours) and channels on or off. Find also pulls
+// the window's calls from ThinLine, so a clearing heard after the incident timed out can be picked. Law: always off.
+function reelLocal(ms) { const d = new Date(Number(ms)); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+function reelFind(d, active) {
+  const w = d.window; if (!w) return "";
+  const ch = d.channels || [], on = ch.filter((c) => c.on).length;
+  const fmt = (ms) => new Date(Number(ms)).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return `<details class="sxg" id="reelfind" ${state.reelFindOpen ? "open" : ""}><summary>🔎 Time and channels: ${esc(fmt(w.from))} to ${esc(fmt(w.to))} · ${on} of ${ch.length} channel${ch.length === 1 ? "" : "s"} on${w.custom ? " · your window" : ""}</summary>
+    <div class="box" style="margin-top:10px;gap:8px">
+      <div class="small">Calls between these times (radio time, ${12} hours at most). <b>Find calls</b> also pulls this window's calls from ThinLine on the channels that are on, so calls the saved traffic missed (a late clearing) show up. Law channels are never used.</div>
+      <div class="row"><label>From<input type="datetime-local" id="rwfrom" value="${reelLocal(w.from)}" ${active ? "disabled" : ""}></label><label>To<input type="datetime-local" id="rwto" value="${reelLocal(w.to)}" ${active ? "disabled" : ""}></label></div>
+      <div class="row"><button class="rbtn" type="button" data-rwq="-30" ${active ? "disabled" : ""}>Start 30 min earlier</button><button class="rbtn" type="button" data-rwq="60" ${active ? "disabled" : ""}>End 1 h later</button></div>
+      <div style="max-height:240px;overflow-y:auto;border:1px solid var(--line2);border-radius:10px;padding:4px">${ch.length ? ch.map((c) => `<label class="sxck" style="padding:4px 6px"><input type="checkbox" data-rwc="${esc(c.key)}" ${c.on ? "checked" : ""} ${c.law || active ? "disabled" : ""}><span>${esc(c.channel)} <span class="small">· ${c.n}${c.law ? " · law: never used" : ""}</span></span></label>`).join("") : `<div class="small" style="padding:6px">No saved channels in this window yet: widen it and press Find calls.</div>`}</div>
+      ${w.custom ? `<div class="small">${w.pull_error ? `⚠️ ${esc(w.pull_error)}: only saved traffic is shown.` : `${w.pulled} call${w.pulled === 1 ? "" : "s"} pulled from ThinLine for this window.`}</div>` : ""}
+      <div class="row"><button class="btn primary" type="button" id="rwfind" ${active ? "disabled" : ""}>Find calls</button>${w.custom || ch.some((c) => c.on === false && !c.law) ? `<button class="btn" type="button" id="rwreset" ${active ? "disabled" : ""}>Reset</button>` : ""}</div>
+    </div></details>`;
+}
+function reelFindWire(p) {
+  const el = $("#reelfind"); if (!el) return;
+  el.addEventListener("toggle", () => { state.reelFindOpen = el.open; });
+  const chans = () => Object.fromEntries([...el.querySelectorAll("input[data-rwc]")].filter((c) => !c.disabled).map((c) => [c.dataset.rwc, c.checked]));
+  const ms = (id) => { const v = $(id).value; const t = v ? new Date(v).getTime() : NaN; return Number.isFinite(t) ? t : null; };
+  el.querySelectorAll("button[data-rwq]").forEach((b) => b.onclick = () => {
+    const q = Number(b.dataset.rwq), id = q < 0 ? "#rwfrom" : "#rwto", t = ms(id);
+    if (t != null) $(id).value = reelLocal(t + q * 60000);
+  });
+  el.querySelectorAll("input[data-rwc]").forEach((c) => c.onchange = async () => {
+    try { await api("reel/window", { id: p.id, chans: chans() }); await reelBox(p, true); } catch (e) { toast(e.message, 6000); }
+  });
+  if ($("#rwfind")) $("#rwfind").onclick = async () => {
+    const from = ms("#rwfrom"), to = ms("#rwto");
+    if (from == null || to == null) return toast("Set both times");
+    $("#rwfind").disabled = true; toast("Finding calls in ThinLine…");
+    try { const r = await api("reel/window", { id: p.id, from, to, chans: chans(), find: true }); toast(r.error ? `Saved traffic only: ${r.error}` : `${r.pulled} call${r.pulled === 1 ? "" : "s"} found in ThinLine`, 5000); await reelBox(p, true); }
+    catch (e) { toast(e.message, 6000); $("#rwfind").disabled = false; }
+  };
+  if ($("#rwreset")) $("#rwreset").onclick = async () => {
+    try { await api("reel/window", { id: p.id, reset: true }); await reelBox(p, true); } catch (e) { toast(e.message, 6000); }
   };
 }
 function drawReel(p) {
@@ -662,13 +716,16 @@ function drawReel(p) {
     : j.state === "review" ? (j.error ? `<div class="box small" style="color:var(--red)">${esc(j.error)}</div>` : "")
     : active ? `<div class="box small">⏳ ${esc(j.step || j.state)} · started ${esc(j.updated)}</div>`
     : `<div class="box small" style="color:var(--red)">${j.state === "skipped" ? "Not made" : "Failed"}: ${esc(j.error || "unknown")}</div>`;
-  const n = picks.size, missing = d.audio_api ? 0 : [...picks].filter((id) => !has(id)).length;
+  const lineIds = new Set((d.lines || []).map((l) => l.id));
+  for (const k of [...picks]) if (!lineIds.has(k)) picks.delete(k); // a line outside the window or on a channel turned off
+  const toneIds = new Set((d.lines || []).filter((l) => l.tone).map((l) => l.id));
+  const n = [...picks].filter((k) => !toneIds.has(k)).length, missing = d.audio_api ? 0 : [...picks].filter((id) => !has(id)).length;
   const lines = (d.lines || []).map((l) => {
     const on = picks.has(l.id);
     return `<div class="box" style="gap:4px;padding:10px;${on ? "border-color:var(--blue)" : ""}">
       <label class="sxck" style="padding:0"><input type="checkbox" data-rl="${esc(l.id)}" ${on ? "checked" : ""} ${l.law || active ? "disabled" : ""}>
-        <span><b>${esc(l.when)}</b> · ${esc(l.channel)}${l.tag ? ` <span class="chip">${l.tone ? "🔔 tones" : esc(l.tag)}</span>` : ""}${l.alert && !l.tone ? ` <span class="chip">ThinLine alert</span>` : ""}${l.law ? ` <span class="chip">law channel: never used</span>` : ""}</span></label>
-      ${on ? `${d.audio_api || has(l.id) ? `<audio controls preload="none" style="width:100%" src="${API}reel/lineaudio?id=${p.id}&line=${encodeURIComponent(l.id)}"></audio>` : ""}
+        <span><b>${esc(l.when)}</b> · ${esc(l.channel)}${l.tag ? ` <span class="chip">${l.tone ? "🔔 tones" : esc(l.tag)}</span>` : ""}${l.alert && !l.tone ? ` <span class="chip">ThinLine alert</span>` : ""}${l.tlr ? ` <span class="chip">from ThinLine</span>` : ""}${l.law ? ` <span class="chip">law channel: never used</span>` : ""}</span></label>
+      ${on ? `${d.audio_api || has(l.id) ? `<audio controls preload="metadata" data-rlen="${esc(l.id)}" style="width:100%" src="${API}reel/lineaudio?id=${p.id}&line=${encodeURIComponent(l.id)}"></audio>` : ""}
         ${l.tone ? `<div class="small">Tone-out: no speech, so it goes in as its own clip (cut to about one tone set; you can keep more in the draft).</div>` : `<textarea data-rx="${esc(l.id)}" style="min-height:70px" aria-label="Transcript of the ${esc(l.when)} line" ${active ? "disabled" : ""}>${esc(texts[l.id] != null ? texts[l.id] : l.text)}</textarea>
         <div class="small">${texts[l.id] != null && texts[l.id] !== l.text ? "✏️ Your fixed transcript is what the draft uses." : "Fix the transcript if it's wrong: the draft's captions are written from it."}</div>`}` : `<div class="small">${esc(String(l.text).slice(0, 300))}</div>`}
       ${on ? (() => {
@@ -679,14 +736,26 @@ function drawReel(p) {
     </div>`;
   }).join("");
   const editor = d.draft && j && ["review", "done"].includes(j.state) ? reelEditor(p, d.draft, j) : "";
-  const picker = `<div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most. The reel shows only those.
+  const picker = `<div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most (tones don't count). The reel shows only those.
       ${d.audio_api ? "The ticked calls' audio is pulled from ThinLine when you press Make draft; nothing to upload." : "ThinLine audio is off (REEL_AUDIO=off, or no TLR_HOST/TLR_API_KEY): download each ticked call from ThinLine and add its file here."}
-      House numbers, phone numbers, plates, dates of birth and names are muted before the video is made.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Only the first 150 lines are shown." : ""}</div>
+      House numbers, phone numbers, plates, dates of birth and names are muted before the video is made.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Not every line fits: narrow the time or turn channels off." : ""}</div>
+    ${reelFind(d, active)}
     ${d.lines && d.lines.length ? lines : `<div class="box small">No saved radio traffic for this post's time (saved traffic is kept for D1_KEEP_DAYS days).</div>`}
+    <div class="small" id="reellen"></div>
     <button class="${editor ? "btn" : "btn primary"}" id="reelgo" ${n < 2 || n > d.max || missing || active ? "disabled" : ""}>${active ? "Working on the reel…" : n < 2 ? "Tick 2 or more lines" : missing ? `Add audio for ${missing} line${missing > 1 ? "s" : ""}` : `${editor ? "Start over: new draft" : "Make draft"} from ${n} lines`}</button>`;
   el.innerHTML = `<h2>🎬 Reel</h2>${job}${editor}${editor || active ? `<details class="sxg"><summary>${editor ? "Start over with other lines" : "Lines"}</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${picker}</div></details>` : picker}`;
   reelEditorWire(p);
+  reelFindWire(p);
   reelAudioErrors(el);
+  // RUNNING LENGTH of the ticked lines' audio (each player loads its length), and of the kept draft clips.
+  const lens = state.reel.lens || (state.reel.lens = {});
+  const showLen = () => {
+    const ids = [...picks], known = ids.filter((k) => lens[k] != null), secs = known.reduce((n, k) => n + lens[k], 0);
+    const box = $("#reellen"); if (!box) return;
+    box.textContent = ids.length ? `Ticked: ${ids.length} lines · ${Math.round(secs)} s of audio${known.length < ids.length ? ` (${ids.length - known.length} not loaded yet)` : ""}, plus about 10 s of intro and end card. Reels hold attention best under 60-90 s; Facebook may post one over 90 s as a regular video.` : "";
+  };
+  el.querySelectorAll("audio[data-rlen]").forEach((au) => au.addEventListener("loadedmetadata", () => { if (isFinite(au.duration)) { lens[au.dataset.rlen] = au.duration; showLen(); } }));
+  showLen();
   el.querySelectorAll("textarea[data-rx]").forEach((t) => t.oninput = () => { texts[t.dataset.rx] = t.value; });
   el.querySelectorAll("input[data-rl]").forEach((c) => c.onchange = () => { c.checked ? picks.add(c.dataset.rl) : picks.delete(c.dataset.rl); drawReel(p); });
   el.querySelectorAll("input[data-ra]").forEach((f) => f.onchange = async () => {
