@@ -1,0 +1,105 @@
+// Incident reels (REEL_WORKER): the review page's 🎬 Reel box on a published fire post. Lines from saved traffic,
+// law channels refused, preselected tags, audio uploads passed to the reel Worker, the incident JSON it gets, status
+// checks from the cron, the video with Range. Nothing here publishes. Made-up traffic only.
+import assert from "assert";
+import { DatabaseSync } from "node:sqlite";
+const W = (await import("./worker.mjs")).default;
+const sq = new DatabaseSync(":memory:");
+function stmt(sql, args = []) { return { bind: (...a) => stmt(sql, a), _sql: sql, _args: args,
+  async first() { const s = sq.prepare(sql); return (/RETURNING|^\s*SELECT/i.test(sql) ? s.get(...args) : (s.run(...args), null)) ?? null; },
+  async all() { return { results: sq.prepare(sql).all(...args) }; }, async run() { sq.prepare(sql).run(...args); return {}; } }; }
+const DB = { prepare: (sql) => stmt(sql), async batch(list) { for (const s of list) sq.prepare(s._sql).run(...s._args); return []; } };
+const kv = new Map();
+const SEEN = { async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, String(v)); }, async delete(k) { kv.delete(k); }, async list() { return { keys: [] }; } };
+globalThis.fetch = async () => new Response("{}");
+// The reel Worker, faked: clips in a Map, one job whose state the test moves along.
+const clips = new Map(); let jobs = [], jobState = "rendering";
+const REEL_WORKER = { fetch: async (req) => {
+  const u = new URL(req.url), p = u.pathname.split("/").filter(Boolean);
+  if (p[0] === "clips" && req.method === "PUT") { clips.set(`${p[1]}/${p[2]}`, (await req.arrayBuffer()).byteLength); return Response.json({ ok: true, file: p[2] }); }
+  if (p[0] === "clips") return Response.json({ clips: [...clips.keys()].filter((k) => k.startsWith(p[1] + "/")).map((k) => ({ file: k.split("/")[1], bytes: clips.get(k), at: new Date().toISOString() })) });
+  if (p[0] === "jobs" && req.method === "POST") { const b = await req.json(); jobs.push(b); return Response.json({ id: b.id, state: "queued", step: "Starting" }, { status: 202 }); }
+  if (p[0] === "jobs" && p[2] === "reel.mp4") return req.headers.get("Range") ? new Response("23", { status: 206, headers: { "Content-Range": "bytes 2-3/10", "Content-Length": "2" } }) : new Response("0123456789", { headers: { "Content-Length": "10" } });
+  if (p[0] === "jobs") return Response.json(jobState === "done" ? { state: "done", result: { hook: "Working fire", clips: 3, summary: "s" }, scrub: [{ muted: [{ start: 1, end: 2 }] }, { dropped: true }], bytes: 10 } : { state: jobState, step: "Rendering the video" });
+  return Response.json({ error: "nf" }, { status: 404 });
+} };
+const env = { DB, SEEN, MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", REEL_WORKER, PAGE_NAME: "Test Scanner" };
+const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); const t = j.result.content[0].text; return j.result.isError ? "ERR " + t : JSON.parse(t); };
+const rv = async (path, body, headers = {}) => { const r = await W.fetch(new Request("https://x/review/api/" + path, { method: body ? "POST" : "GET", headers: { Cookie: "scribe_review=rt", "X-Scribe": "1", "Content-Type": "application/json", ...headers }, body: body ? (body instanceof Uint8Array ? body : JSON.stringify(body)) : undefined }), env, {}); const ct = r.headers.get("Content-Type") || ""; return [r.status, ct.includes("json") ? await r.json() : await r.text(), r.headers]; };
+const up = (path, bytes, h = {}) => rv(path, new Uint8Array(bytes), { "Content-Type": "audio/wav", ...h });
+
+await mcp("get_work", {}); // creates the items table
+const now = Date.now();
+const blk = (ch, ref, when, t) => `🎙️ Example County / ${ch} [9/${ref}] · 🕒 ${when}\n📻 "${t}"`;
+const body = [
+  blk("Example Fire Dispatch", 11, "Dec 19, 8:01 PM", "Example Fire respond to a structure fire on Example Road, caller reports smoke from the roof"),
+  blk("Example Fire Dispatch", 11, "Dec 19, 8:04 PM", "Engine 1 on scene, two story residential, heavy smoke showing, establishing command"),
+  blk("Example Sheriff", 12, "Dec 19, 8:05 PM", "Sheriff unit en route to the structure fire for traffic"),
+  blk("Example Fire Dispatch", 11, "Dec 19, 8:20 PM", "Command to dispatch, fire is under control"),
+  blk("Other Fire Ops", 13, "Dec 19, 8:21 PM", "unrelated traffic on another channel"),
+  blk("Example Fire Dispatch", 11, "Dec 19, 8:45 PM", "Engine 1 is clearing the scene, back in service"),
+].join("\n\n");
+sq.prepare("INSERT INTO items (kind, created_at, body) VALUES ('context', ?, ?)").run(now, body);
+const inc = await mcp("incident_save", { title: "Structure fire", track: "Channels: Example Fire Dispatch [9/11], Example Sheriff [9/12]" });
+const text = "🔥 Structure Fire · Example Road · Example Township, Example County, KY · Dec 19, 2026, 8:01 PM\n\nExample Fire crews are on scene of a two-story house with heavy smoke showing.\n\nInformation is from live scanner traffic.";
+const d = await mcp("post_create", { text, incident_id: inc.id, image: { e: "🔥", l1: "STRUCTURE FIRE", mode: "pin", lat: "38.40000", lon: "-82.60000" } });
+
+// A draft: no reel.
+let [st, out] = await rv("reel?id=" + d.id);
+assert.match(out.why, /published/);
+sq.prepare("UPDATE posts SET state = 'published', published_at = ? WHERE id = ?").run(now, d.id);
+[st, out] = await rv("post?id=" + d.id); assert.equal(out.reels, true);
+[st, out] = await rv("reel?id=" + d.id);
+assert.equal(out.why, null);
+assert.equal(out.filtered, true, "only the channels the tracking record names");
+assert.equal(out.lines.length, 5);
+assert.ok(!out.lines.some((l) => /Other Fire Ops/.test(l.channel)));
+const law = out.lines.find((l) => /Sheriff/.test(l.channel)); assert.equal(law.law, true);
+const byTag = Object.fromEntries(out.lines.filter((l) => l.tag).map((l) => [l.tag, l.id]));
+assert.deepEqual(Object.keys(byTag).sort(), ["clearing", "control", "dispatch", "size-up"]);
+assert.equal(out.picks.length, 4); assert.ok(!out.picks.includes(law.id));
+const picks = out.picks;
+
+// Uploads: law channel refused, a bad type refused, a cross-site upload refused, then the four picks.
+[st, out] = await up(`reel/clip?id=${d.id}&line=${law.id}&ext=wav`, [1, 2]); assert.equal(st, 400); assert.match(out.error, /Law channel/);
+[st, out] = await up(`reel/clip?id=${d.id}&line=${picks[0]}&ext=exe`, [1, 2]); assert.equal(st, 400);
+[st, out] = await up(`reel/clip?id=${d.id}&line=${picks[0]}&ext=wav`, [1, 2], { "X-Scribe": "" }); assert.equal(st, 403);
+[st, out] = await rv("reel/start", { id: d.id, lines: picks }); assert.equal(st, 400); assert.match(out.error, /No audio yet/);
+for (const id of picks.slice(0, 3)) { [st, out] = await up(`reel/clip?id=${d.id}&line=${id}&ext=wav`, [1, 2, 3]); assert.equal(st, 200, JSON.stringify(out)); }
+[st, out] = await rv("reel/start", { id: d.id, lines: [picks[0]] }); assert.equal(st, 400);
+[st, out] = await rv("reel/start", { id: d.id, lines: [picks[0], law.id] }); assert.equal(st, 400);
+[st, out] = await rv("reel/start", { id: d.id, lines: picks.slice(0, 3) });
+assert.equal(st, 200, JSON.stringify(out)); assert.equal(out.job.state, "queued");
+const job = jobs[0];
+assert.match(job.id, new RegExp(`^post-${d.id}-`));
+assert.equal(job.incident.category, "fire");
+assert.equal(job.incident.brand.name, "Test Scanner");
+assert.equal(job.incident.transmissions.length, 3);
+assert.match(job.incident.transmissions[0].startedAt, /^\d{4}-12-19T20:01:00-05:00$/);
+assert.ok(job.incident.transmissions.every((t) => /^l[a-z0-9]+\.wav$/.test(t.audio)));
+assert.equal(job.incident.viewbox, "-82.6300,38.4300,-82.5700,38.3700");
+assert.ok(!/Information is from live scanner/.test(job.incident.summary), "the footer stays out");
+[st, out] = await rv("reel/start", { id: d.id, lines: picks.slice(0, 3) }); assert.equal(st, 409, "one reel at a time per post");
+
+// The cron checks it; it finishes; the video plays (Range) and downloads.
+await W.scheduled({}, env, { waitUntil: (p) => p });
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(sq.prepare("SELECT state FROM reels WHERE post_id = ?").get(d.id).state, "rendering");
+jobState = "done";
+[st, out] = await rv("reel?id=" + d.id);
+assert.equal(out.job.state, "done"); assert.equal(out.job.result.muted, 1); assert.equal(out.job.result.dropped, 1);
+let hdr; [st, out, hdr] = await rv("reel/video?id=" + d.id, null, { Range: "bytes=2-3", "X-Scribe": "" });
+assert.equal(st, 206); assert.equal(out, "23"); assert.equal(hdr.get("Content-Range"), "bytes 2-3/10");
+[st, out, hdr] = await rv(`reel/video?id=${d.id}&dl=1`, null, { "X-Scribe": "" });
+assert.equal(st, 200); assert.match(hdr.get("Content-Disposition"), /attachment; filename="reel-post-\d+\.mp4"/);
+
+// Never a reel: death wording, a medical call. And no REEL_WORKER: the box is off.
+const t2 = text.replace("heavy smoke showing.", "heavy smoke showing. The coroner was called.");
+const d2 = await mcp("post_create", { text: t2 }); sq.prepare("UPDATE posts SET state = 'published' WHERE id = ?").run(d2.id);
+[st, out] = await rv("reel?id=" + d2.id); assert.match(out.why, /Death/);
+const d3 = await mcp("post_create", { text: text.replace("🔥 Structure Fire", "🚑 Medical Call") }); sq.prepare("UPDATE posts SET state = 'published' WHERE id = ?").run(d3.id);
+[st, out] = await rv("reel?id=" + d3.id); assert.match(out.why, /fires and crashes/);
+delete env.REEL_WORKER;
+[st, out] = await rv("post?id=" + d.id); assert.equal(out.reels, false);
+[st, out] = await rv("reel?id=" + d.id); assert.equal(st, 400);
+console.log("reels ok");

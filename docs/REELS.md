@@ -1,0 +1,53 @@
+# Incident reels (optional)
+
+A vertical captioned video (1080×1920, about 90 seconds or less) of the radio traffic for one **published fire or
+crash post**: the dispatch, the size-up, under control, clearing. It is made on the review page's 🎬 Reel box and
+**never posted by Scribe**: you watch it, download it and upload it to Facebook yourself.
+
+The Worker doesn't render video. A separate **reel Worker**, bound to the main Worker as the service binding
+`REEL_WORKER`, does that in a Cloudflare Container (ffmpeg, a video renderer, an AI model to pick clips and time
+captions). With no `REEL_WORKER` binding the Reel box doesn't show.
+
+## What the main Worker does
+
+- Shows the Reel box on published posts whose header label matches `REEL_TYPES` (default
+  `fire|crash|collision|wreck|extrication|entrapment|rollover`). Never on posts with LOCKED-topic, death,
+  accidental-shooting or person-struck-by-a-train wording.
+- Lists the post's radio lines from saved traffic (20 minutes before the post to 30 minutes after its last change, at
+  most 6 hours; only the channels its tracking record names, when it names any). Saved traffic is kept
+  `D1_KEEP_DAYS` days, so make a reel within that time.
+- Preselects the first dispatch, the first size-up, the first "under control" and the last clearing line. You pick
+  2 to `REEL_MAX_CLIPS` (default 8) lines. Lines on law channels (`REEL_LAW_CHANNELS`, a regular expression on the
+  channel name; default matches PD, police, sheriff, SO, deputy, trooper, state police, patrol...) can't be picked.
+- **Audio:** ThinLine's public API has no per-call audio yet, so you add each picked line's audio file by hand
+  (download the call from ThinLine). The file goes straight to the reel Worker.
+- Starts the job, checks it every minute from the cron, and plays and downloads the finished MP4 through the review
+  page (`/review/api/reel/video?id=<post>`, Range requests supported).
+
+Text variables (all optional): `REEL_TYPES`, `REEL_LAW_CHANNELS`, `REEL_MAX_CLIPS`, `REEL_BRAND_NAME` (default
+`PAGE_NAME`), `REEL_TAGLINE`, `REEL_CTA`, `REEL_FOOTER`.
+
+## Reel Worker protocol
+
+Any Worker that answers these routes can be the reel Worker. It should have no public address (no workers.dev, no
+routes): only the service binding reaches it.
+
+| Route | Does |
+|---|---|
+| `PUT /clips/<post>/<file>` | saves one clip's audio (`<file>` = `<line id>.<wav/mp3/m4a/ogg/opus/aac/flac>`, at most 15 MB) |
+| `GET /clips/<post>` | `{clips: [{file, bytes, at}]}` |
+| `POST /jobs` | `{id, post_id, incident, clips: [file...]}` starts a reel; `409` while another reel renders |
+| `GET /jobs/<id>` | `{state: queued/picking/muting/rendering/done/failed/skipped/lost, step, error, result: {hook, title, summary, clips}, scrub: [{muted: [...]} or {dropped: true, why}], bytes}` |
+| `GET /jobs/<id>/reel.mp4` | the video, with Range support |
+
+`incident` is the incident reel creator's input format: `title`, `nature`, `category`
+(`fire` or `crashes`), `location`, `city`, `timezone`, `summary` (the post's body, no footer), `startedAt`,
+`viewbox` (a small box around the post's map point, so the map can't land in another town), `brand`
+(`name`, `tagline`, `cta`, `footer`) and `transmissions: [{startedAt, transcript, audio}]` with `audio` = a clip file.
+
+**The reel Worker must:** never publish anything; mute private details in the audio and captions before rendering
+(names, house and apartment numbers, phone numbers, dates of birth, plates, IDs), and fail closed (leave a clip out)
+when it can't be sure they are gone.
+
+The TSN instance's reel Worker (built on the TLR developer's incident reel creator) is private until that project has
+a license.

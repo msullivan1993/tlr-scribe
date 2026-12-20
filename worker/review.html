@@ -552,6 +552,7 @@ async function showPost(id, quiet) {
       <div class="row"><button class="btn primary" id="xshare">Share to X</button><button class="btn" id="xcopy">Copy text</button></div>
       ${xUpdate(p.text) ? `<div class="small">Latest update (post it as a reply under your X post):</div><div class="log" id="xupd">${esc(xUpdate(p.text))}</div><button class="btn" id="xcopyupd">Copy update</button>` : ""}
     </div>` : ""}
+    ${p.reels ? `<div id="reelbox"></div>` : ""}
     ${p.track ? `<h2>Tracking</h2><div class="log">${esc(p.track)}</div>` : ""}
     <h2>History</h2>${(p.versions || []).map((v) => `<div class="ver">v${v.version} · ${esc(v.at)} · ${esc(v.by)}${v.note ? " · " + esc(v.note) : ""}</div>`).join("")}`;
   const txt = () => $("#txt").value;
@@ -581,6 +582,68 @@ async function showPost(id, quiet) {
   if ($("#pull")) $("#pull").onclick = async () => { busy(true); try { await api("pullback", { id: p.id }); toast("Held as a draft"); await showPost(p.id); } catch (e) { toast(e.message, 6000); busy(false); } };
   camPickerWire(p, busy);
   if (p.state === "published" && p.image && !noImages()) fbNow(p);
+  if (p.reels) reelBox(p);
+}
+// 🎬 REEL (published fire and crash posts, with a reel Worker set up): pick a few radio lines (dispatch, size-up,
+// under control and clearing are preselected), give each its audio, make the reel, watch it, download it.
+// Nothing is posted: the owner uploads the video to Facebook by hand.
+async function reelBox(p, again) {
+  const el = $("#reelbox"); if (!el) return;
+  let d;
+  try { d = await api("reel?id=" + p.id); } catch (e) { el.innerHTML = `<h2>🎬 Reel</h2><div class="box small">${esc(e.message)}</div>`; return; }
+  if (!state.post || state.post.id !== p.id || !$("#reelbox")) return;
+  const keep = again && state.reel && state.reel.id === p.id;
+  state.reel = { id: p.id, d, picks: keep ? state.reel.picks : new Set(d.picks || []) };
+  drawReel(p);
+  clearTimeout(state.reelTimer);
+  if (d.job && ["queued", "picking", "muting", "rendering"].includes(d.job.state)) state.reelTimer = setTimeout(() => { if (location.hash === "#post-" + p.id) reelBox(p, true); }, 8000);
+}
+function drawReel(p) {
+  const { d, picks } = state.reel, el = $("#reelbox");
+  if (d.why) { el.innerHTML = `<h2>🎬 Reel</h2><div class="box small">${esc(d.why)}</div>`; return; }
+  const has = (id) => (d.clips || []).some((c) => c.file.startsWith(id + "."));
+  const j = d.job, active = j && ["queued", "picking", "muting", "rendering"].includes(j.state);
+  const res = j && j.result;
+  const job = !j ? "" : j.state === "done" ? `<div class="box" style="gap:8px">
+      <video controls playsinline preload="metadata" style="width:100%;max-height:70vh;border-radius:12px;background:#000" src="${API}reel/video?id=${p.id}&v=${encodeURIComponent(j.job_id)}"></video>
+      <a class="btn primary" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${API}reel/video?id=${p.id}&dl=1&v=${encodeURIComponent(j.job_id)}" download>Download reel</a>
+      ${res ? `<div class="small"><b>${esc(res.hook || "")}</b><br>${esc(res.summary || "")}<br>${res.clips} clips${res.muted ? ` · ${res.muted} spot(s) muted` : ""}${res.dropped ? ` · ${res.dropped} clip(s) left out (something private was still heard)` : ""}</div>` : ""}
+      <div class="small">Nothing was posted. Watch it all the way through, then download it and upload it to Facebook yourself.</div></div>`
+    : active ? `<div class="box small">⏳ ${esc(j.step || j.state)} · started ${esc(j.updated)}</div>`
+    : `<div class="box small" style="color:var(--red)">${j.state === "skipped" ? "Not made" : "Failed"}: ${esc(j.error || "unknown")}</div>`;
+  const n = picks.size, missing = [...picks].filter((id) => !has(id)).length;
+  const lines = (d.lines || []).map((l) => {
+    const on = picks.has(l.id);
+    return `<div class="box" style="gap:4px;padding:10px;${on ? "border-color:var(--blue)" : ""}">
+      <label class="sxck" style="padding:0"><input type="checkbox" data-rl="${esc(l.id)}" ${on ? "checked" : ""} ${l.law || active ? "disabled" : ""}>
+        <span><b>${esc(l.when)}</b> · ${esc(l.channel)}${l.tag ? ` <span class="chip">${esc(l.tag)}</span>` : ""}${l.law ? ` <span class="chip">law channel: never used</span>` : ""}</span></label>
+      <div class="small">${esc(String(l.text).slice(0, 300))}</div>
+      ${on ? `<div class="small">${has(l.id) ? "✅ Audio saved · " : "Audio: "}<input type="file" accept="audio/*,.wav,.mp3,.m4a" data-ra="${esc(l.id)}" ${active ? "disabled" : ""} style="height:auto;padding:6px"></div>` : ""}
+    </div>`;
+  }).join("");
+  el.innerHTML = `<h2>🎬 Reel</h2>${job}
+    <div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most. The reel shows only those.
+      Until ThinLine can hand the Worker a call's audio, download each ticked call from ThinLine and add its file here.
+      House numbers, phone numbers, plates, dates of birth and names are muted before the video is made.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Only the first 150 lines are shown." : ""}</div>
+    ${d.lines && d.lines.length ? lines : `<div class="box small">No saved radio traffic for this post's time (saved traffic is kept for D1_KEEP_DAYS days).</div>`}
+    <button class="btn primary" id="reelgo" ${n < 2 || n > d.max || missing || active ? "disabled" : ""}>${active ? "Making the reel…" : n < 2 ? "Tick 2 or more lines" : missing ? `Add audio for ${missing} line${missing > 1 ? "s" : ""}` : `Make reel from ${n} lines`}</button>`;
+  el.querySelectorAll("input[data-rl]").forEach((c) => c.onchange = () => { c.checked ? picks.add(c.dataset.rl) : picks.delete(c.dataset.rl); drawReel(p); });
+  el.querySelectorAll("input[data-ra]").forEach((f) => f.onchange = async () => {
+    const file = f.files && f.files[0]; if (!file) return;
+    const ext = (file.name.match(/\.([a-z0-9]+)$/i) || [, ""])[1].toLowerCase();
+    toast("Uploading…");
+    try {
+      const r = await fetch(API + `reel/clip?id=${p.id}&line=${encodeURIComponent(f.dataset.ra)}&ext=${encodeURIComponent(ext)}`, { method: "POST", headers: { "X-Scribe": "1", "Content-Type": file.type || "application/octet-stream" }, body: file });
+      const j = await r.json().catch(() => ({ error: "bad response" }));
+      if (!r.ok || j.error) throw new Error(j.error || "HTTP " + r.status);
+      toast("Audio saved"); await reelBox(p, true);
+    } catch (e) { toast(e.message, 6000); }
+  });
+  if ($("#reelgo")) $("#reelgo").onclick = async () => {
+    $("#reelgo").disabled = true;
+    try { await api("reel/start", { id: p.id, lines: [...picks] }); toast("Reel started: a few minutes"); await reelBox(p, true); }
+    catch (e) { toast(e.message, 7000); $("#reelgo").disabled = false; }
+  };
 }
 // ON FACEBOOK NOW: a live post shows the photo(s) Facebook really has, not a fresh drawing (a camera picture is live).
 async function fbNow(p) {
