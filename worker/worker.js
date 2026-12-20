@@ -122,6 +122,9 @@
  *                       during it (NEARBY_ALERT_MINUTES before its first line, default 15, to 5 after its last), so
  *                       an alert read before its follow-up traffic arrived is read again with it. Default on with
  *                       CONTEXT=always.
+ *   SAME_NUMBER         "off" to stop get_work adding same_number_earlier: earlier lines (SAME_NUMBER_MINUTES, default
+ *                       90) on the same system that say a new item's house number, so a clear page an earlier run
+ *                       skipped is read with the garbled one being drafted. Default on.
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
  *   CONTEXT_URGENT_FIRE_MINUTES  Traffic with an incident keyword wakes Claude within this long. Default 2.
@@ -3301,6 +3304,67 @@ async function nearbyAlerts(db, env, now, batches) {
     return near.length ? { ...b, nearby_alerts: near } : b;
   });
 }
+// SAME NUMBER EARLIER (get_work): a dispatch address is often garbled differently on every page ("666 LOUIS
+// SPENCE AND VISION ROAD", "666 LOUISVILLE DIVISION ROAD") while one or two pages say it clearly ("666 LEWIS
+// SUBDIVISION ROAD"). When those clear pages went to an earlier run that skipped the call (a burn that later
+// grew), the run that finally drafts it sees only the garbled ones (Wayne WV brush fire, draft 1788,
+// 2026-12-20). So each new alert or batch line with a house number before a road word carries the earlier lines
+// (last SAME_NUMBER_MINUTES, default 90, any outcome) on the same system that say that number before words, and
+// LOCATION 10 counts them all. SAME_NUMBER=off turns it off.
+const SN_ROAD = "ROAD|RD|STREET|ST|DRIVE|DR|LANE|LN|AVENUE|AVE|HIGHWAY|HWY|ROUTE|RT|PIKE|HOLLOW|HOLLER|CREEK|BRANCH|FORK|RIDGE|HILL|TERRACE|WAY|CIRCLE|COURT|CT|PLACE|TRAIL|BOULEVARD|BLVD|LOOP|RUN|PARKWAY|EXTENSION|ALLEY|SUBDIVISION";
+const SN_RE = new RegExp(`\\b(\\d{2,5})((?:\\s+[A-Z][A-Z']*){1,6}?)\\s+(?:${SN_ROAD})\\b`, "g");
+function snNumbers(text) {
+  const out = new Set();
+  for (const m of String(text || "").toUpperCase().matchAll(SN_RE)) {
+    if (/^\s+(?:YEAR|YEARS|YOA|MONTH|MINUTES?|HOURS?|MILES?|FEET|FOOT|BLOCK)\b/.test(m[2])) continue;
+    out.add(m[1]);
+  }
+  return out;
+}
+async function sameNumberEarlier(db, env, now, items, kind) {
+  if (!items.length || String(env.SAME_NUMBER || "").toLowerCase() === "off") return items;
+  const mins = Math.min(Math.max(Number(env.SAME_NUMBER_MINUTES) || 90, 10), 240);
+  const want = items.map((it) => {
+    const nums = new Map(); // number -> systems
+    for (const l of tsLines(kind, it.text.replace(/^📎[^\n]*\n\n/, ""))) for (const n of snNumbers(l.text)) {
+      if (!nums.has(n)) nums.set(n, new Set());
+      nums.get(n).add(String(l.ref).split("/")[0]);
+    }
+    return nums;
+  });
+  if (!want.some((w) => w.size)) return items;
+  const skip = new Set(items.map((it) => it.id));
+  const rows = (await db.prepare("SELECT id, kind, created_at, status, outcome, body FROM items WHERE created_at >= ?1 ORDER BY id DESC LIMIT 400")
+    .bind(now - mins * 60000).all()).results || [];
+  const lines = [];
+  for (const r of rows) {
+    if (skip.has(r.id)) continue;
+    for (const l of tsLines(r.kind, String(r.body || "").replace(/^📎[^\n]*\n\n/, ""))) {
+      const t = String(l.text || "").toUpperCase();
+      if (/^\(tones were sent/i.test(t)) continue;
+      lines.push({ id: r.id, kind: r.kind, sys: String(l.ref).split("/")[0], min: tsMinutes(l.when, r.created_at), when: l.when, channel: l.channel, text: l.text, up: t, status: r.status, outcome: r.outcome });
+    }
+  }
+  return items.map((it, i) => {
+    if (!want[i].size) return it;
+    const seen = new Set();
+    const found = [];
+    for (const [n, systems] of want[i]) {
+      const re = new RegExp(`(?<!\\b(?:ENGINE|SQUAD|MEDIC|UNIT|STATION|RESCUE|TRUCK|TANKER|BRUSH|CAR|COMMAND|UTILITY|CHIEF|AMBULANCE|LADDER)\\s)\\b${n}\\s+[A-Z]`);
+      for (const x of lines) {
+        if (!re.test(x.up) || (x.sys && !systems.has(x.sys) && !systems.has(""))) continue;
+        const key = x.up.replace(/\s+/g, " ").trim();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        found.push(x);
+      }
+    }
+    if (!found.length) return it;
+    const list = found.sort((x, y) => (x.min ?? 0) - (y.min ?? 0)).slice(-8)
+      .map((x) => ({ id: x.id, when: x.when, channel: x.channel, text: x.text.length > 300 ? x.text.slice(0, 299) + "…" : x.text, ...(x.status === "done" ? { outcome: (x.outcome || "").slice(0, 200) } : { status: x.status }) }));
+    return { ...it, same_number_earlier: list };
+  });
+}
 // How far saved radio batches reach (the newest call bundled), so a run knows whether the traffic after an
 // alert is in yet.
 async function batchedThrough(env) {
@@ -3363,8 +3427,8 @@ async function mcpTool(name, a, env) {
     return {
       now: localTime(now),
       ...(urgentRun ? { run_as: "urgent" } : {}),
-      new_alerts: rows.filter((r) => r.kind === "alert").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), text: r.body }, r.body)),
-      new_context: await nearbyAlerts(db, env, now, rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body }, r.body))),
+      new_alerts: await sameNumberEarlier(db, env, now, rows.filter((r) => r.kind === "alert").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), text: r.body }, r.body)), "alert"),
+      new_context: await sameNumberEarlier(db, env, now, await nearbyAlerts(db, env, now, rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body }, r.body))), "context"),
       ...(contextMode(env) === "always" && env.SEEN ? { radio_batched_through: await batchedThrough(env) } : {}),
       more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
@@ -5843,6 +5907,8 @@ const SETTINGS = [
   stg("CONTEXT_EVERY_MINUTES", "Context", "int", "Batch every (minutes)", "", { def: "5", min: 1, max: 120, advanced: true }),
   stg("CONTEXT_CATCHUP_BATCHES", "Context", "int", "Batches saved at once when behind", "A busy feed with more new lines than one batch holds is saved as this many batches in the same minute.", { def: "4", min: 1, max: 10, advanced: true }),
   stg("NEARBY_ALERTS", "Context", "enum", "Batches list the alerts heard during them", "Default on with Radio context = always: an alert read before the traffic that names its train is read again with that traffic.", { options: ONOFF, advanced: true }),
+  stg("SAME_NUMBER", "Context", "enum", "New items list earlier lines with the same house number", "Default on: a clear dispatch an earlier run skipped is read with the garbled page being drafted.", { options: ONOFF, advanced: true }),
+  stg("SAME_NUMBER_MINUTES", "Context", "int", "Same house number: minutes to look back", "", { def: "90", min: 10, max: 240, advanced: true }),
   stg("NEARBY_ALERT_MINUTES", "Context", "int", "Nearby alerts: minutes before a batch's first line", "", { def: "15", min: 1, max: 60, advanced: true }),
   stg("CONTEXT_FIRE_EVERY_MINUTES", "Context", "int", "Wake for batches every (minutes)", "", { def: "30", min: 1, max: 240, advanced: true }),
   stg("CONTEXT_URGENT_FIRE_MINUTES", "Context", "int", "Urgent traffic wakes within (minutes)", "", { def: "2", min: 0, max: 60, advanced: true }),
