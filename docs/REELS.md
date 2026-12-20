@@ -22,7 +22,10 @@ captions). With no `REEL_WORKER` binding the Reel box doesn't show.
 - **Audio:** with ThinLine's `GET /api/public/v1/calls/{id}/audio` (key with the **Audio** grant), each picked line's
   call is found again on `/transcripts` (same system/talkgroup ref, within the line's minute, closest transcript) and
   its WAV is fetched when you make the draft (or the first time you play the line on the Reel box). Each ticked line has
-  a player and an editable transcript: the AI drafts captions from your fixed text. Saved lines carry no call ID, so a line whose call can't be matched asks
+  a player and an editable transcript: the AI drafts captions from your fixed text.
+- **Tones:** calls ThinLine alerted on keep their call ID. A tones-only alert (the tone-out, no speech) on the incident's
+  channels, or up to 10 minutes before its first line, is listed as a 🔔 tones line and pre-ticked as the opening. It goes
+  to the reel Worker as `incident.tones` (the AI never sees it) and is cut to about one tone set by default. Saved lines carry no call ID, so a line whose call can't be matched asks
   for a file. You can always add a file by hand instead (it wins over ThinLine's); `REEL_AUDIO=off` makes files the
   only way. `TLR_AUDIO_KEY` is used instead of `TLR_API_KEY` when set (a separate key with only the Audio grant).
 - **Make draft:** the reel Worker picks clips from your lines, writes captions and titles and mutes private details,
@@ -53,7 +56,7 @@ routes): only the service binding reaches it.
 
 `incident` is the incident reel creator's input format: `title`, `nature`, `category`
 (`fire` or `crashes`), `location`, `city`, `timezone`, `summary` (the post's body, no footer), `startedAt`,
-`viewbox` (a small box around the post's map point, so the map can't land in another town), `brand`
+`viewbox` (a small box around the post's map point, so the map can't land in another town), `tones: [{startedAt, audio, label}]` (tone-outs to add as clips of their own), `brand`
 (`name`, `tagline`, `cta`, `footer`) and `transmissions: [{startedAt, transcript, audio}]` with `audio` = a clip file.
 
 **The reel Worker must:** never publish anything; never render before `render` is called; mute private details in the audio and captions before rendering

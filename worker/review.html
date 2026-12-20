@@ -613,7 +613,8 @@ function reelEditor(p, dr, j) {
       <label>Speaker<input data-rs="${esc(c.src)}" maxlength="30" value="${esc(x.speaker != null ? x.speaker : c.speaker || "")}"></label>
       <label>Caption<textarea data-rt="${esc(c.src)}" style="min-height:90px">${esc(x.text != null ? x.text : c.text)}</textarea></label>
       <div class="row"><label>Cut from start (s)<input type="number" min="0" step="0.1" data-r0="${esc(c.src)}" value="${x.trim_start || 0}"></label>
-        <label>Cut from end (s)<input type="number" min="0" step="0.1" data-r1="${esc(c.src)}" value="${x.trim_end || 0}"></label></div>
+        <label>Cut from end (s)<input type="number" min="0" step="0.1" data-r1="${esc(c.src)}" value="${x.trim_end != null ? x.trim_end : c.trim_end_default || 0}"></label></div>
+      ${c.tone ? `<div class="small">🔔 Dispatch tones. ${c.trim_end_default ? `Cut to the first ${(Number(c.duration) - c.trim_end_default).toFixed(0)} s (about one set); lower "Cut from end" to keep more.` : ""}</div>` : ""}
     </div>`;
   }).join("");
   const body = `<div class="box small">${j.state === "done" ? "Change anything below and render again." : "Draft ready. Listen to each clip (private details are already muted), fix the captions and titles, untick a clip to leave it out, cut its start or end, then render."} ▬ marks a muted word. A changed caption is spread over the same stretch of speech.</div>
@@ -666,10 +667,10 @@ function drawReel(p) {
     const on = picks.has(l.id);
     return `<div class="box" style="gap:4px;padding:10px;${on ? "border-color:var(--blue)" : ""}">
       <label class="sxck" style="padding:0"><input type="checkbox" data-rl="${esc(l.id)}" ${on ? "checked" : ""} ${l.law || active ? "disabled" : ""}>
-        <span><b>${esc(l.when)}</b> · ${esc(l.channel)}${l.tag ? ` <span class="chip">${esc(l.tag)}</span>` : ""}${l.law ? ` <span class="chip">law channel: never used</span>` : ""}</span></label>
+        <span><b>${esc(l.when)}</b> · ${esc(l.channel)}${l.tag ? ` <span class="chip">${l.tone ? "🔔 tones" : esc(l.tag)}</span>` : ""}${l.alert && !l.tone ? ` <span class="chip">ThinLine alert</span>` : ""}${l.law ? ` <span class="chip">law channel: never used</span>` : ""}</span></label>
       ${on ? `${d.audio_api || has(l.id) ? `<audio controls preload="none" style="width:100%" src="${API}reel/lineaudio?id=${p.id}&line=${encodeURIComponent(l.id)}"></audio>` : ""}
-        <textarea data-rx="${esc(l.id)}" style="min-height:70px" aria-label="Transcript of the ${esc(l.when)} line" ${active ? "disabled" : ""}>${esc(texts[l.id] != null ? texts[l.id] : l.text)}</textarea>
-        <div class="small">${texts[l.id] != null && texts[l.id] !== l.text ? "✏️ Your fixed transcript is what the draft uses." : "Fix the transcript if it's wrong: the draft's captions are written from it."}</div>` : `<div class="small">${esc(String(l.text).slice(0, 300))}</div>`}
+        ${l.tone ? `<div class="small">Tone-out: no speech, so it goes in as its own clip (cut to about one tone set; you can keep more in the draft).</div>` : `<textarea data-rx="${esc(l.id)}" style="min-height:70px" aria-label="Transcript of the ${esc(l.when)} line" ${active ? "disabled" : ""}>${esc(texts[l.id] != null ? texts[l.id] : l.text)}</textarea>
+        <div class="small">${texts[l.id] != null && texts[l.id] !== l.text ? "✏️ Your fixed transcript is what the draft uses." : "Fix the transcript if it's wrong: the draft's captions are written from it."}</div>`}` : `<div class="small">${esc(String(l.text).slice(0, 300))}</div>`}
       ${on ? (() => {
         const input = `<input type="file" accept="audio/*,.wav,.mp3,.m4a" data-ra="${esc(l.id)}" ${active ? "disabled" : ""} style="height:auto;padding:6px">`;
         const note = has(l.id) ? "✅ Your file is used for this line" : d.audio_api ? "🎧 Audio comes from ThinLine automatically" : "Audio: add this call's file";

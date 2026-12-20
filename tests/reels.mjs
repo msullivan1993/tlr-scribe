@@ -151,6 +151,28 @@ const d2 = await mcp("post_create", { text: t2 }); sq.prepare("UPDATE posts SET 
 [st, out] = await rv("reel?id=" + d2.id); assert.match(out.why, /Death/);
 const d3 = await mcp("post_create", { text: text.replace("🔥 Structure Fire", "🚑 Medical Call") }); sq.prepare("UPDATE posts SET state = 'published' WHERE id = ?").run(d3.id);
 [st, out] = await rv("reel?id=" + d3.id); assert.match(out.why, /fires and crashes/);
+// Tone-outs: a tones-only ThinLine alert (call ID saved) on the paging channel, offered pre-ticked as the opening,
+// its audio pulled by call ID, sent as incident.tones (the AI never sees it), and never counted as a spoken line.
+env.TLR_HOST = "https://tlr.example"; env.TLR_API_KEY = "k"; tlrCalls.length = 0;
+globalThis.fetch = async (u) => { const url = new URL(String(u)); tlrCalls.push(url.pathname + url.search);
+  if (url.pathname === "/api/public/v1/calls/777/audio") return new Response(new Uint8Array(8), { headers: { "Content-Type": "audio/wav" } });
+  if (url.pathname.endsWith("/transcripts")) return Response.json({ results: [{ callId: 900, transcript: "Example Fire respond to a structure fire on Example Road, caller reports smoke from the roof" }, { callId: 901, transcript: "Engine 1 on scene, two story residential, heavy smoke showing, establishing command" }] });
+  if (/\/calls\/\d+\/audio/.test(url.pathname)) return new Response(new Uint8Array(4), { headers: { "Content-Type": "audio/wav" } });
+  return new Response("{}"); };
+const d4 = await mcp("post_create", { text, incident_id: inc.id }); sq.prepare("UPDATE posts SET state = 'published', published_at = ? WHERE id = ?").run(now, d4.id);
+sq.prepare("INSERT INTO items (kind, call_id, created_at, body) VALUES ('alert', '777', ?, ?)").run(now, '🚨 Example County Fire Tones [9/20]\n🕒 Dec 19, 7:59 PM\n📻 "(tones were sent; no transcript came through within 2 minutes)"');
+[st, out] = await rv("reel?id=" + d4.id);
+const tl = out.lines.find((l) => l.tone);
+assert.ok(tl, "the tone-out is listed although its channel isn't in the tracking record"); assert.equal(tl.tag, "tones"); assert.equal(tl.call_id, "777");
+assert.equal(out.picks[0], tl.id, "pre-ticked as the opening");
+[st, out] = await rv("reel/start", { id: d4.id, lines: [tl.id, out.picks[1]] }); assert.equal(st, 400); assert.match(out.error, /tones don't count/);
+[st, out] = await rv("reel?id=" + d4.id);
+[st, out] = await rv("reel/start", { id: d4.id, lines: out.picks.slice(0, 3) }); assert.equal(st, 200, JSON.stringify(out));
+const tj = jobs[jobs.length - 1].incident;
+assert.equal(tj.tones.length, 1); assert.equal(tj.tones[0].label, "Dispatch tones"); assert.match(tj.tones[0].startedAt, /T19:59:00-05:00$/);
+assert.equal(tj.transmissions.length, 2, "the tones are not a transmission");
+assert.ok(tlrCalls.includes("/api/public/v1/calls/777/audio?format=wav")); assert.equal(tlrCalls.filter((x) => x.includes("transcripts")).length, 2, "no lookup for the tone call");
+delete env.TLR_HOST; delete env.TLR_API_KEY;
 delete env.REEL_WORKER;
 [st, out] = await rv("post?id=" + d.id); assert.equal(out.reels, false);
 [st, out] = await rv("reel?id=" + d.id); assert.equal(st, 400);
