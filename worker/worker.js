@@ -4092,7 +4092,8 @@ async function grabCamera(env, postId, img, auto = false) {
   }
   const buf = await r.arrayBuffer();
   if (buf.byteLength < 2000 || buf.byteLength > 1500000) throw new Error(`the camera sent a ${buf.byteLength}-byte picture`);
-  const now = Date.now(), k = `${postId}-${now.toString(36)}`;
+  // The key gets a random tail: two grabs in the same millisecond (fast test runs) would otherwise replace each other.
+  const now = Date.now(), k = `${postId}-${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   await db.prepare("INSERT OR REPLACE INTO cam_grabs (k, post_id, at, lm, auto, mime, img) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)").bind(k, Number(postId), now, lm, auto ? 1 : 0, mime, bufToB64(buf)).run();
   // Over the cap: the oldest frames go, never the one the post uses.
   const extra = await db.prepare("SELECT k FROM cam_grabs WHERE post_id = ?1 AND k != ?2 ORDER BY at DESC LIMIT -1 OFFSET ?3").bind(Number(postId), String(img.camf || ""), GRAB_MAX - 1).all();
