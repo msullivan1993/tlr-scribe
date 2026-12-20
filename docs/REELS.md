@@ -21,7 +21,8 @@ captions). With no `REEL_WORKER` binding the Reel box doesn't show.
   channel name; default matches PD, police, sheriff, SO, deputy, trooper, state police, patrol...) can't be picked.
 - **Audio:** with ThinLine's `GET /api/public/v1/calls/{id}/audio` (key with the **Audio** grant), each picked line's
   call is found again on `/transcripts` (same system/talkgroup ref, within the line's minute, closest transcript) and
-  its WAV is fetched when you make the reel. Saved lines carry no call ID, so a line whose call can't be matched asks
+  its WAV is fetched when you make the draft (or the first time you play the line on the Reel box). Each ticked line has
+  a player and an editable transcript: the AI drafts captions from your fixed text. Saved lines carry no call ID, so a line whose call can't be matched asks
   for a file. You can always add a file by hand instead (it wins over ThinLine's); `REEL_AUDIO=off` makes files the
   only way. `TLR_AUDIO_KEY` is used instead of `TLR_API_KEY` when set (a separate key with only the Audio grant).
 - **Make draft:** the reel Worker picks clips from your lines, writes captions and titles and mutes private details,

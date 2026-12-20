@@ -17,6 +17,7 @@ const clips = new Map(); let jobs = [], jobState = "picking", renders = [];
 const REEL_WORKER = { fetch: async (req) => {
   const u = new URL(req.url), p = u.pathname.split("/").filter(Boolean);
   if (p[0] === "clips" && req.method === "PUT") { clips.set(`${p[1]}/${p[2]}`, (await req.arrayBuffer()).byteLength); return Response.json({ ok: true, file: p[2] }); }
+  if (p[0] === "clips" && p[2]) return clips.has(`${p[1]}/${p[2]}`) ? new Response(new Uint8Array([5, 5]), { headers: { "Content-Type": "audio/wav" } }) : Response.json({ error: "nf" }, { status: 404 });
   if (p[0] === "clips") return Response.json({ clips: [...clips.keys()].filter((k) => k.startsWith(p[1] + "/")).map((k) => ({ file: k.split("/")[1], bytes: clips.get(k), at: new Date().toISOString() })) });
   if (p[0] === "jobs" && p.length === 1 && req.method === "POST") { const b = await req.json(); jobs.push(b); return Response.json({ id: b.id, state: "queued", step: "Starting" }, { status: 202 }); }
   if (p[0] === "jobs" && p[2] === "draft") return Response.json({ hook: "Working fire", title: "t", clips: [{ src: "incidents/job/000.wav", speaker: "Dispatch", duration: 4, at: 72060, words: [{ text: "Respond", start: 0, end: 1 }, { text: "▬", start: 1, end: 2 }] }, { src: "incidents/job/001.wav", speaker: "Engine 1", duration: 3, at: 72240, words: [] }] });
@@ -124,7 +125,16 @@ globalThis.fetch = async (u) => {
 audioStatus = 403;
 [st, out] = await rv("reel/start", { id: d.id, lines: picks }); assert.equal(st, 400); assert.match(out.error, /Audio grant/);
 audioStatus = 200;
-[st, out] = await rv("reel/start", { id: d.id, lines: picks }); assert.equal(st, 200, JSON.stringify(out));
+// Hear a line before the draft: the first play pulls the call from ThinLine and keeps it.
+let lh; [st, out, lh] = await rv(`reel/lineaudio?id=${d.id}&line=${picks[3]}`, null, { "X-Scribe": "" });
+assert.equal(st, 200); assert.equal(lh.get("Content-Type"), "audio/wav"); assert.equal(clips.get(`${d.id}/${picks[3]}.wav`), 4);
+[st, out] = await rv(`reel/lineaudio?id=${d.id}&line=${picks[0]}`); assert.equal(st, 200, "an uploaded file plays too");
+[st, out] = await rv(`reel/lineaudio?id=${d.id}&line=${law.id}`); assert.equal(st, 404, "never a law channel");
+clips.delete(`${d.id}/${picks[3]}.wav`);
+// A fixed transcript is what the draft gets.
+[st, out] = await rv("reel/start", { id: d.id, lines: picks, texts: { [picks[0]]: "Example Fire, respond to a structure fire on Example Road." } }); assert.equal(st, 200, JSON.stringify(out));
+assert.equal(jobs[jobs.length - 1].incident.transmissions[0].transcript, "Example Fire, respond to a structure fire on Example Road.");
+[st, out] = await rv("reel?id=" + d.id); assert.equal(out.texts[picks[0]], "Example Fire, respond to a structure fire on Example Road.");
 const tq = tlrCalls.find((x) => x.includes("/transcripts"));
 assert.match(tq, /systemRefs=9&talkgroupRefs=11&dateFrom=\d+&dateTo=\d+&order=asc/);
 assert.ok(tlrCalls.includes("/api/public/v1/calls/502/audio?format=wav"));
