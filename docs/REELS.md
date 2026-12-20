@@ -34,6 +34,13 @@ captions). With no `REEL_WORKER` binding the Reel box doesn't show.
   to the reel Worker as `incident.tones` (the AI never sees it) and is cut to about one tone set by default. Saved lines carry no call ID, so a line whose call can't be matched asks
   for a file. You can always add a file by hand instead (it wins over ThinLine's); `REEL_AUDIO=off` makes files the
   only way. `TLR_AUDIO_KEY` is used instead of `TLR_API_KEY` when set (a separate key with only the Audio grant).
+- **Muting is the owner's call** (Mike 2026-12-20): the reel Worker marks names (a small model's list), house numbers,
+  phone numbers, plates, dates of birth and spelled-out letters as suggestions and mutes them on the draft. The editor
+  shows each clip's Whisper words with the muted ones in [brackets]: take brackets off to unmute, add them to mute any
+  word. Render re-mutes from the clip's unmuted copy (`<clip>_o.wav`) at those words (`edits.clips[].mutes`). Unmuting a
+  suggested name shows a warning. No clip is dropped for privacy any more: you review every reel before uploading.
+- **Trim tool:** each clip has a waveform with drag handles, Play selection, and start/end at the playhead, so a long
+  multi-department tone-out can be cut to the one tone set you want.
 - **Make draft:** the reel Worker picks clips from your lines, writes captions and titles and mutes private details,
   then stops. **Edit:** listen to each muted clip, change the headline, badge, title, place and outcome, each clip's
   speaker and caption, untick a clip to leave it out, cut seconds off its start or end. **Render** makes the MP4

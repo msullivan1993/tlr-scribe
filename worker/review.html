@@ -609,21 +609,98 @@ function reelEditor(p, dr, j) {
     const x = ec.get(c.src) || {};
     return `<div class="box" style="gap:6px;padding:10px">
       <label class="sxck" style="padding:0"><input type="checkbox" data-rk="${esc(c.src)}" ${x.keep === false ? "" : "checked"}><span><b>Clip ${i + 1}</b> · ${esc(clock(Number(c.at) || 0))} · ${Number(c.duration).toFixed(1)} s</span></label>
-      <audio controls preload="none" style="width:100%" src="${API}reel/clipaudio?id=${p.id}&f=${encodeURIComponent(c.file)}&v=${encodeURIComponent(j.job_id)}"></audio>
+      <audio controls preload="none" style="width:100%" data-rpl="${esc(c.src)}" src="${API}reel/clipaudio?id=${p.id}&f=${encodeURIComponent(c.file)}&v=${encodeURIComponent(j.job_id)}"></audio>
+      ${reelWaveHtml(c)}
+      ${c.heard && c.heard.length ? (() => { const auto = reelBrText(c.heard, c.mutes || []); return `<label>Muting <span class="small">[brackets] = muted. Take the brackets off to unmute; put them around any word to mute it. Applied when you render.</span>
+        <textarea data-rm="${esc(c.src)}" data-auto="${esc(auto)}" style="min-height:80px">${esc(x.mutes ? reelBrText(c.heard, x.mutes) : auto)}</textarea></label><div class="small" data-rmw="${esc(c.src)}"></div>
+        <details><summary class="small" style="cursor:pointer">Listen with nothing muted</summary><audio controls preload="none" style="width:100%" src="${API}reel/clipaudio?id=${p.id}&f=${encodeURIComponent(c.orig)}&v=${encodeURIComponent(j.job_id)}"></audio></details>`; })() : ""}
       <label>Speaker<input data-rs="${esc(c.src)}" maxlength="30" value="${esc(x.speaker != null ? x.speaker : c.speaker || "")}"></label>
       <label>Caption<textarea data-rt="${esc(c.src)}" style="min-height:90px">${esc(x.text != null ? x.text : c.text)}</textarea></label>
       <div class="row"><label>Cut from start (s)<input type="number" min="0" step="0.1" data-r0="${esc(c.src)}" value="${x.trim_start || 0}"></label>
         <label>Cut from end (s)<input type="number" min="0" step="0.1" data-r1="${esc(c.src)}" value="${x.trim_end != null ? x.trim_end : c.trim_end_default || 0}"></label></div>
       ${c.added ? `<div class="small">➕ The AI left this line out of its cut; it was added back because you ticked it. Untick Keep to drop it.</div>` : ""}
-      ${c.tone ? `<div class="small">🔔 Dispatch tones. ${c.trim_end_default ? `Cut to the first ${(Number(c.duration) - c.trim_end_default).toFixed(0)} s (about one set); lower "Cut from end" to keep more.` : ""}</div>` : ""}
+      ${c.tone ? `<div class="small">🔔 Dispatch tones. ${c.trim_end_default ? `Cut to the first ${(Number(c.duration) - c.trim_end_default).toFixed(0)} s by default. Drag the handles on the waveform to keep just the tone set you want, then Play selection to check it.` : ""}</div>` : ""}
     </div>`;
   }).join("");
-  const body = `<div class="box small">${j.state === "done" ? "Change anything below and render again." : "Draft ready. Listen to each clip (private details are already muted), fix the captions and titles, untick a clip to leave it out, cut its start or end, then render."} ▬ marks a muted word. A changed caption is spread over the same stretch of speech.</div>
+  const body = `<div class="box small">${j.state === "done" ? "Change anything below and render again." : "Draft ready. Listen to each clip, choose what's muted (the [brackets] are suggestions: names, house numbers, phone numbers, plates), fix the captions and titles, untick a clip to leave it out, drag the waveform handles to trim it, then render."} ▬ marks a muted word. A changed caption is spread over the same stretch of speech.</div>
     <div class="small" id="reeldraftlen"></div>
     ${field("hook", "Headline", 48)}${field("badge", "Badge", 24)}${field("title", "Title", 60)}${field("place", "Place", 34)}${field("outcome", "Outcome", 120)}
     ${clips}
     <button class="btn primary" id="reelrender">${j.state === "done" ? "Render again" : "Render reel"}</button>`;
   return j.state === "done" ? `<details class="sxg"><summary>Edit and render again</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${body}</div></details>` : `<div style="display:flex;flex-direction:column;gap:10px">${body}</div>`;
+}
+// MUTING IN BRACKETS: Whisper's words of the clip, with the muted ones in [brackets]. The owner edits the brackets;
+// each bracketed word's time becomes a muted spot (render re-mutes from the unmuted copy).
+const reelBrNorm = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function reelBrText(heard, spans) {
+  const on = heard.map((w) => (spans || []).some((m) => Number(w.end) > Number(m.start) + 0.01 && Number(w.start) < Number(m.end) - 0.01));
+  let out = "";
+  heard.forEach((w, i) => {
+    const t = String(w.text).replace(/[\[\]]/g, "");
+    out += (i ? " " : "") + (on[i] && !on[i - 1] ? "[" : "") + t + (on[i] && !on[i + 1] ? "]" : "");
+  });
+  return out;
+}
+function reelBrParse(heard, text) {
+  const toks = []; let depth = 0;
+  for (const raw of String(text).split(/\s+/).filter(Boolean)) {
+    const open = (raw.match(/\[/g) || []).length, close = (raw.match(/\]/g) || []).length;
+    const muted = depth > 0 || open > 0;
+    depth = Math.max(0, depth + open - close);
+    const t = reelBrNorm(raw); if (t) toks.push({ t, muted });
+  }
+  const idx = new Set(); let p = 0;
+  for (const k of toks) {
+    let j = -1; for (let q = p; q < Math.min(heard.length, p + 4); q++) if (reelBrNorm(heard[q].text) === k.t) { j = q; break; }
+    if (j < 0) continue; // a word that isn't in the audio: nothing to mute
+    if (k.muted) idx.add(j); p = j + 1;
+  }
+  const spans = [];
+  [...idx].sort((a, b) => a - b).forEach((i) => { const w = heard[i], l = spans[spans.length - 1]; if (l && Number(w.start) - l.end < 0.15) l.end = Number(w.end); else spans.push({ start: Number(w.start), end: Number(w.end) }); });
+  return { spans, idx };
+}
+// TRIM TOOL: the clip's waveform with start and end handles (drag them), mirrored in the Cut boxes.
+function reelWaveHtml(c) {
+  return `<div><canvas data-rw="${esc(c.src)}" height="72" style="width:100%;height:72px;touch-action:none;border-radius:8px;background:var(--card);cursor:ew-resize"></canvas>
+    <div class="row" style="margin-top:6px"><button class="rbtn" type="button" data-rwp="${esc(c.src)}">▶ Play selection</button><button class="rbtn" type="button" data-rws="${esc(c.src)}">Start at playhead</button><button class="rbtn" type="button" data-rwe="${esc(c.src)}">End at playhead</button></div></div>`;
+}
+function reelWaveWire(p, el0, dr, onChange) {
+  const peaks = state.reel.peaks || (state.reel.peaks = {});
+  for (const c of dr.clips) {
+    const cv = el0.querySelector(`canvas[data-rw="${CSS.escape(c.src)}"]`); if (!cv) continue;
+    const dur = Number(c.duration) || 0, q = (a) => el0.querySelector(`[${a}="${CSS.escape(c.src)}"]`);
+    const i0 = q("data-r0"), i1 = q("data-r1"), au = q("data-rpl");
+    const sel = () => { const a = Math.min(dur, Math.max(0, Number(i0.value) || 0)), b = Math.max(a, dur - Math.max(0, Number(i1.value) || 0)); return [a, b]; };
+    const draw = () => {
+      const w = cv.width = Math.max(200, cv.clientWidth * (window.devicePixelRatio || 1)), h = cv.height = 72 * (window.devicePixelRatio || 1), g = cv.getContext("2d");
+      g.clearRect(0, 0, w, h);
+      const pk = peaks[c.src], [a, b] = sel(), xa = (a / dur) * w, xb = (b / dur) * w;
+      g.fillStyle = "#2a2f38"; g.fillRect(0, 0, w, h);
+      g.fillStyle = "rgba(47,111,237,.18)"; g.fillRect(xa, 0, xb - xa, h);
+      if (pk) { for (let x = 0; x < w; x++) { const v = pk[Math.floor((x / w) * pk.length)] || 0; g.fillStyle = x >= xa && x <= xb ? "#8fb4ff" : "#5b6270"; g.fillRect(x, h / 2 - (v * h) / 2, 1, Math.max(1, v * h)); } }
+      else { g.fillStyle = "#9aa1ab"; g.font = `${12 * (window.devicePixelRatio || 1)}px system-ui`; g.fillText("Loading waveform…", 8, h / 2); }
+      g.fillStyle = "#2f6fed"; g.fillRect(xa - 2, 0, 4, h); g.fillRect(xb - 2, 0, 4, h);
+      if (au && !au.paused) { g.fillStyle = "#fff"; g.fillRect((au.currentTime / dur) * w, 0, 1, h); }
+    };
+    const set = (a, b) => { i0.value = Math.max(0, a).toFixed(1); i1.value = Math.max(0, dur - b).toFixed(1); draw(); onChange(); };
+    let drag = null;
+    const tAt = (ev) => { const r = cv.getBoundingClientRect(); return Math.min(dur, Math.max(0, ((ev.clientX - r.left) / r.width) * dur)); };
+    cv.addEventListener("pointerdown", (ev) => { const t = tAt(ev), [a, b] = sel(); drag = Math.abs(t - a) <= Math.abs(t - b) ? 0 : 1; cv.setPointerCapture(ev.pointerId); cv.dispatchEvent(new PointerEvent("pointermove", ev)); });
+    cv.addEventListener("pointermove", (ev) => { if (drag == null) return; const t = tAt(ev), [a, b] = sel(); drag === 0 ? set(Math.min(t, b - 0.5), b) : set(a, Math.max(t, a + 0.5)); });
+    cv.addEventListener("pointerup", () => { drag = null; });
+    i0.addEventListener("input", draw); i1.addEventListener("input", draw);
+    let stopAt = null;
+    if (au) au.addEventListener("timeupdate", () => { draw(); if (stopAt != null && au.currentTime >= stopAt) { au.pause(); stopAt = null; } });
+    q("data-rwp").onclick = () => { if (!au) return; const [a, b] = sel(); au.currentTime = a; stopAt = b; au.play(); };
+    q("data-rws").onclick = () => { if (au) { const [, b] = sel(); set(Math.min(au.currentTime, b - 0.5), b); } };
+    q("data-rwe").onclick = () => { if (au) { const [a] = sel(); set(a, Math.max(au.currentTime, a + 0.5)); } };
+    draw();
+    if (!peaks[c.src] && au) fetch(au.src).then((r) => r.arrayBuffer()).then((buf) => new (window.AudioContext || window.webkitAudioContext)().decodeAudioData(buf)).then((ab) => {
+      const d = ab.getChannelData(0), n = 600, step = Math.max(1, Math.floor(d.length / n)), out = [];
+      let top = 0; for (let i = 0; i < n; i++) { let m = 0; for (let k = i * step; k < Math.min(d.length, (i + 1) * step); k++) m = Math.max(m, Math.abs(d[k])); out.push(m); top = Math.max(top, m); }
+      peaks[c.src] = out.map((v) => (top ? v / top : 0)); draw();
+    }).catch(() => {});
+  }
 }
 // A player that can't play says why (ThinLine had no audio, the call wasn't found, the key lacks the Audio grant...).
 function reelAudioErrors(el) {
@@ -648,13 +725,25 @@ function reelEditorWire(p) {
   };
   el0.querySelectorAll("[data-rk],[data-r0],[data-r1]").forEach((x) => x.addEventListener("input", len));
   len();
+  reelWaveWire(p, el0, dr, len);
+  // A suggested name taken out of its brackets: a warning, it's the owner's call.
+  const nameCheck = (t) => {
+    const c = dr.clips.find((x) => x.src === t.dataset.rm), o = el0.querySelector(`[data-rmw="${CSS.escape(t.dataset.rm)}"]`); if (!c || !o) return;
+    const names = (c.mutes || []).filter((m) => /name/.test(m.why || ""));
+    const { idx } = reelBrParse(c.heard, t.value);
+    const off = c.heard.filter((w, i) => !idx.has(i) && names.some((m) => Number(w.end) > m.start + 0.01 && Number(w.start) < m.end - 0.01));
+    o.style.color = off.length ? "var(--crash)" : ""; o.textContent = off.length ? `⚠️ Unmuted: ${off.map((w) => w.text).join(" ")} was marked as a person's name. Keep it unmuted only if it isn't a private person.` : "";
+  };
+  el0.querySelectorAll("textarea[data-rm]").forEach((t) => { t.addEventListener("input", () => nameCheck(t)); nameCheck(t); });
   b.onclick = async () => {
     const el = $("#reelbox"), q = (sel) => el.querySelector(sel);
     const edits = { clips: [] };
     el.querySelectorAll("input[data-rf]").forEach((x) => (edits[x.dataset.rf] = x.value));
     el.querySelectorAll("input[data-rk]").forEach((x) => {
       const src = x.dataset.rk, at = (a) => q(`[${a}="${CSS.escape(src)}"]`);
-      edits.clips.push({ src, keep: x.checked, speaker: at("data-rs").value, text: at("data-rt").value, trim_start: Number(at("data-r0").value) || 0, trim_end: Number(at("data-r1").value) || 0 });
+      const c = dr.clips.find((y) => y.src === src), m = at("data-rm");
+      const mutes = m && c && c.heard && m.value !== m.dataset.auto ? reelBrParse(c.heard, m.value).spans : undefined;
+      edits.clips.push({ src, keep: x.checked, speaker: at("data-rs").value, text: at("data-rt").value, trim_start: Number(at("data-r0").value) || 0, trim_end: Number(at("data-r1").value) || 0, ...(mutes ? { mutes } : {}) });
     });
     if (edits.clips.filter((c) => c.keep).length < 2) return toast("Keep 2 or more clips.");
     b.disabled = true;
