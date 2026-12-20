@@ -611,19 +611,19 @@ function drawReel(p) {
       <div class="small">Nothing was posted. Watch it all the way through, then download it and upload it to Facebook yourself.</div></div>`
     : active ? `<div class="box small">⏳ ${esc(j.step || j.state)} · started ${esc(j.updated)}</div>`
     : `<div class="box small" style="color:var(--red)">${j.state === "skipped" ? "Not made" : "Failed"}: ${esc(j.error || "unknown")}</div>`;
-  const n = picks.size, missing = [...picks].filter((id) => !has(id)).length;
+  const n = picks.size, missing = d.audio_api ? 0 : [...picks].filter((id) => !has(id)).length;
   const lines = (d.lines || []).map((l) => {
     const on = picks.has(l.id);
     return `<div class="box" style="gap:4px;padding:10px;${on ? "border-color:var(--blue)" : ""}">
       <label class="sxck" style="padding:0"><input type="checkbox" data-rl="${esc(l.id)}" ${on ? "checked" : ""} ${l.law || active ? "disabled" : ""}>
         <span><b>${esc(l.when)}</b> · ${esc(l.channel)}${l.tag ? ` <span class="chip">${esc(l.tag)}</span>` : ""}${l.law ? ` <span class="chip">law channel: never used</span>` : ""}</span></label>
       <div class="small">${esc(String(l.text).slice(0, 300))}</div>
-      ${on ? `<div class="small">${has(l.id) ? "✅ Audio saved · " : "Audio: "}<input type="file" accept="audio/*,.wav,.mp3,.m4a" data-ra="${esc(l.id)}" ${active ? "disabled" : ""} style="height:auto;padding:6px"></div>` : ""}
+      ${on ? `<div class="small">${has(l.id) ? "✅ Audio saved · replace: " : d.audio_api ? "Audio: from ThinLine when you make the reel, or add a file: " : "Audio: "}<input type="file" accept="audio/*,.wav,.mp3,.m4a" data-ra="${esc(l.id)}" ${active ? "disabled" : ""} style="height:auto;padding:6px"></div>` : ""}
     </div>`;
   }).join("");
   el.innerHTML = `<h2>🎬 Reel</h2>${job}
     <div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most. The reel shows only those.
-      Until ThinLine can hand the Worker a call's audio, download each ticked call from ThinLine and add its file here.
+      ${d.audio_api ? "Each ticked call's audio comes from ThinLine; add a file only to replace one." : "Download each ticked call from ThinLine and add its file here (REEL_AUDIO is off or ThinLine isn't set up)."}
       House numbers, phone numbers, plates, dates of birth and names are muted before the video is made.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Only the first 150 lines are shown." : ""}</div>
     ${d.lines && d.lines.length ? lines : `<div class="box small">No saved radio traffic for this post's time (saved traffic is kept for D1_KEEP_DAYS days).</div>`}
     <button class="btn primary" id="reelgo" ${n < 2 || n > d.max || missing || active ? "disabled" : ""}>${active ? "Making the reel…" : n < 2 ? "Tick 2 or more lines" : missing ? `Add audio for ${missing} line${missing > 1 ? "s" : ""}` : `Make reel from ${n} lines`}</button>`;
@@ -641,7 +641,7 @@ function drawReel(p) {
   });
   if ($("#reelgo")) $("#reelgo").onclick = async () => {
     $("#reelgo").disabled = true;
-    try { await api("reel/start", { id: p.id, lines: [...picks] }); toast("Reel started: a few minutes"); await reelBox(p, true); }
+    toast(d.audio_api ? "Getting the audio from ThinLine…" : "Starting…"); try { await api("reel/start", { id: p.id, lines: [...picks] }); toast("Reel started: a few minutes"); await reelBox(p, true); }
     catch (e) { toast(e.message, 7000); $("#reelgo").disabled = false; }
   };
 }

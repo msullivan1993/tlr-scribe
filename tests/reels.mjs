@@ -93,6 +93,30 @@ assert.equal(st, 206); assert.equal(out, "23"); assert.equal(hdr.get("Content-Ra
 [st, out, hdr] = await rv(`reel/video?id=${d.id}&dl=1`, null, { "X-Scribe": "" });
 assert.equal(st, 200); assert.match(hdr.get("Content-Disposition"), /attachment; filename="reel-post-\d+\.mp4"/);
 
+// Call audio from ThinLine: the line with no file is found again on /transcripts (same refs, its minute, closest
+// text) and its WAV fetched with the Audio grant; a key without the grant gets a plain error.
+env.TLR_HOST = "https://tlr.example"; env.TLR_API_KEY = "k";
+const tlrCalls = []; let audioStatus = 200;
+globalThis.fetch = async (u) => {
+  const url = new URL(String(u)); tlrCalls.push(url.pathname + url.search);
+  if (url.host !== "tlr.example") return new Response("{}");
+  if (url.pathname.endsWith("/transcripts")) return Response.json({ results: [
+    { callId: 501, transcript: "Medic 2 en route" }, { callId: 502, transcript: "Engine 1 is clearing the scene back in service" } ] });
+  if (url.pathname === "/api/public/v1/calls/502/audio") return audioStatus === 200 ? new Response(new Uint8Array([9, 9, 9, 9]), { headers: { "Content-Type": "audio/wav" } }) : Response.json({ error: "x" }, { status: audioStatus });
+  return Response.json({ error: "not found" }, { status: 404 });
+};
+[st, out] = await rv("reel?id=" + d.id); assert.equal(out.audio_api, true);
+audioStatus = 403;
+[st, out] = await rv("reel/start", { id: d.id, lines: picks }); assert.equal(st, 400); assert.match(out.error, /Audio grant/);
+audioStatus = 200;
+[st, out] = await rv("reel/start", { id: d.id, lines: picks }); assert.equal(st, 200, JSON.stringify(out));
+const tq = tlrCalls.find((x) => x.includes("/transcripts"));
+assert.match(tq, /systemRefs=9&talkgroupRefs=11&dateFrom=\d+&dateTo=\d+&order=asc/);
+assert.ok(tlrCalls.includes("/api/public/v1/calls/502/audio?format=wav"));
+assert.equal(clips.get(`${d.id}/${picks[3]}.wav`), 4);
+assert.equal(jobs[jobs.length - 1].incident.transmissions.length, 4);
+delete env.TLR_HOST; delete env.TLR_API_KEY;
+
 // Never a reel: death wording, a medical call. And no REEL_WORKER: the box is off.
 const t2 = text.replace("heavy smoke showing.", "heavy smoke showing. The coroner was called.");
 const d2 = await mcp("post_create", { text: t2 }); sq.prepare("UPDATE posts SET state = 'published' WHERE id = ?").run(d2.id);
