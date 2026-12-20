@@ -13,12 +13,15 @@ const kv = new Map();
 const SEEN = { async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, String(v)); }, async delete(k) { kv.delete(k); }, async list() { return { keys: [] }; } };
 globalThis.fetch = async () => new Response("{}");
 // The reel Worker, faked: clips in a Map, one job whose state the test moves along.
-const clips = new Map(); let jobs = [], jobState = "rendering";
+const clips = new Map(); let jobs = [], jobState = "picking", renders = [];
 const REEL_WORKER = { fetch: async (req) => {
   const u = new URL(req.url), p = u.pathname.split("/").filter(Boolean);
   if (p[0] === "clips" && req.method === "PUT") { clips.set(`${p[1]}/${p[2]}`, (await req.arrayBuffer()).byteLength); return Response.json({ ok: true, file: p[2] }); }
   if (p[0] === "clips") return Response.json({ clips: [...clips.keys()].filter((k) => k.startsWith(p[1] + "/")).map((k) => ({ file: k.split("/")[1], bytes: clips.get(k), at: new Date().toISOString() })) });
-  if (p[0] === "jobs" && req.method === "POST") { const b = await req.json(); jobs.push(b); return Response.json({ id: b.id, state: "queued", step: "Starting" }, { status: 202 }); }
+  if (p[0] === "jobs" && p.length === 1 && req.method === "POST") { const b = await req.json(); jobs.push(b); return Response.json({ id: b.id, state: "queued", step: "Starting" }, { status: 202 }); }
+  if (p[0] === "jobs" && p[2] === "draft") return Response.json({ hook: "Working fire", title: "t", clips: [{ src: "incidents/job/000.wav", speaker: "Dispatch", duration: 4, at: 72060, words: [{ text: "Respond", start: 0, end: 1 }, { text: "▬", start: 1, end: 2 }] }, { src: "incidents/job/001.wav", speaker: "Engine 1", duration: 3, at: 72240, words: [] }] });
+  if (p[0] === "jobs" && p[2] === "clip") return new Response(new Uint8Array([1]), { headers: { "Content-Type": "audio/wav" } });
+  if (p[0] === "jobs" && p[2] === "render") { renders.push(await req.json()); jobState = "rendering"; return Response.json({ state: "rendering" }, { status: 202 }); }
   if (p[0] === "jobs" && p[2] === "reel.mp4") return req.headers.get("Range") ? new Response("23", { status: 206, headers: { "Content-Range": "bytes 2-3/10", "Content-Length": "2" } }) : new Response("0123456789", { headers: { "Content-Length": "10" } });
   if (p[0] === "jobs") return Response.json(jobState === "done" ? { state: "done", result: { hook: "Working fire", clips: 3, summary: "s" }, scrub: [{ muted: [{ start: 1, end: 2 }] }, { dropped: true }], bytes: 10 } : { state: jobState, step: "Rendering the video" });
   return Response.json({ error: "nf" }, { status: 404 });
@@ -84,7 +87,19 @@ assert.ok(!/Information is from live scanner/.test(job.incident.summary), "the f
 // The cron checks it; it finishes; the video plays (Range) and downloads.
 await W.scheduled({}, env, { waitUntil: (p) => p });
 await new Promise((r) => setTimeout(r, 20));
-assert.equal(sq.prepare("SELECT state FROM reels WHERE post_id = ?").get(d.id).state, "rendering");
+assert.equal(sq.prepare("SELECT state FROM reels WHERE post_id = ?").get(d.id).state, "picking");
+// The draft waits for the owner: nothing renders until Render, with their edits.
+jobState = "review";
+[st, out] = await rv("reel?id=" + d.id);
+assert.equal(out.job.state, "review"); assert.equal(out.draft.clips.length, 2); assert.equal(out.draft.clips[0].text, "Respond ▬"); assert.equal(out.draft.clips[0].file, "000.wav");
+assert.equal(renders.length, 0);
+let ah; [st, out, ah] = await rv(`reel/clipaudio?id=${d.id}&f=000.wav`, null, { "X-Scribe": "" }); assert.equal(st, 200); assert.equal(ah.get("Content-Type"), "audio/wav");
+[st, out] = await rv(`reel/clipaudio?id=${d.id}&f=../x.wav`); assert.equal(st, 404);
+const edits = { hook: "Edited headline", clips: [{ src: "incidents/job/000.wav", text: "Respond to the fire", trim_start: 0.5 }, { src: "incidents/job/001.wav", keep: false }] };
+[st, out] = await rv("reel/render", { id: d.id, edits }); assert.equal(st, 200, JSON.stringify(out)); assert.equal(out.job.state, "rendering");
+assert.equal(renders[0].edits.hook, "Edited headline"); assert.equal(renders[0].edits.clips[1].keep, false); assert.equal(renders[0].edits.clips[0].trim_start, 0.5);
+[st, out] = await rv("reel/render", { id: d.id, edits }); assert.equal(st, 409, "not while it renders");
+[st, out] = await rv("reel?id=" + d.id); assert.equal(out.job.edits.hook, "Edited headline", "the edits come back for the next round");
 jobState = "done";
 [st, out] = await rv("reel?id=" + d.id);
 assert.equal(out.job.state, "done"); assert.equal(out.job.result.muted, 1); assert.equal(out.job.result.dropped, 1);

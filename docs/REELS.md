@@ -24,8 +24,12 @@ captions). With no `REEL_WORKER` binding the Reel box doesn't show.
   its WAV is fetched when you make the reel. Saved lines carry no call ID, so a line whose call can't be matched asks
   for a file. You can always add a file by hand instead (it wins over ThinLine's); `REEL_AUDIO=off` makes files the
   only way. `TLR_AUDIO_KEY` is used instead of `TLR_API_KEY` when set (a separate key with only the Audio grant).
-- Starts the job, checks it every minute from the cron, and plays and downloads the finished MP4 through the review
-  page (`/review/api/reel/video?id=<post>`, Range requests supported).
+- **Make draft:** the reel Worker picks clips from your lines, writes captions and titles and mutes private details,
+  then stops. **Edit:** listen to each muted clip, change the headline, badge, title, place and outcome, each clip's
+  speaker and caption, untick a clip to leave it out, cut seconds off its start or end. **Render** makes the MP4
+  from the draft with your edits; edit and render again as often as you like (every render starts from the draft,
+  so cuts never stack). The cron checks running jobs every minute; the review page plays and downloads the MP4
+  (`/review/api/reel/video?id=<post>`, Range requests supported).
 
 Text variables (all optional): `REEL_AUDIO`, `TLR_AUDIO_KEY` (secret), `REEL_TYPES`, `REEL_LAW_CHANNELS`, `REEL_MAX_CLIPS`, `REEL_BRAND_NAME` (default
 `PAGE_NAME`), `REEL_TAGLINE`, `REEL_CTA`, `REEL_FOOTER`.
@@ -39,8 +43,11 @@ routes): only the service binding reaches it.
 |---|---|
 | `PUT /clips/<post>/<file>` | saves one clip's audio (`<file>` = `<line id>.<wav/mp3/m4a/ogg/opus/aac/flac>`, at most 15 MB) |
 | `GET /clips/<post>` | `{clips: [{file, bytes, at}]}` |
-| `POST /jobs` | `{id, post_id, incident, clips: [file...]}` starts a reel; `409` while another reel renders |
-| `GET /jobs/<id>` | `{state: queued/picking/muting/rendering/done/failed/skipped/lost, step, error, result: {hook, title, summary, clips}, scrub: [{muted: [...]} or {dropped: true, why}], bytes}` |
+| `POST /jobs` | `{id, post_id, incident, clips: [file...]}` makes a draft (ends in state `review`); `409` while another reel is being made |
+| `GET /jobs/<id>/draft` | the draft `reel.json`: `hook, badge, title, place, outcome, clips: [{src, speaker, at, duration, words: [{text, start, end}]}]` |
+| `GET /jobs/<id>/clip/<file>` | one muted draft clip (WAV) |
+| `POST /jobs/<id>/render` | `{edits: {hook, badge, title, place, outcome, clips: [{src, keep, speaker, text, trim_start, trim_end}]}}` renders the draft with the edits |
+| `GET /jobs/<id>` | `{state: queued/picking/muting/review/rendering/done/failed/skipped/lost, step, error, result: {hook, title, summary, clips}, scrub: [{muted: [...]} or {dropped: true, why}], bytes}` |
 | `GET /jobs/<id>/reel.mp4` | the video, with Range support |
 
 `incident` is the incident reel creator's input format: `title`, `nature`, `category`
@@ -48,7 +55,7 @@ routes): only the service binding reaches it.
 `viewbox` (a small box around the post's map point, so the map can't land in another town), `brand`
 (`name`, `tagline`, `cta`, `footer`) and `transmissions: [{startedAt, transcript, audio}]` with `audio` = a clip file.
 
-**The reel Worker must:** never publish anything; mute private details in the audio and captions before rendering
+**The reel Worker must:** never publish anything; never render before `render` is called; mute private details in the audio and captions before rendering
 (names, house and apartment numbers, phone numbers, dates of birth, plates, IDs), and fail closed (leave a clip out)
 when it can't be sure they are gone.
 

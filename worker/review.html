@@ -585,7 +585,8 @@ async function showPost(id, quiet) {
   if (p.reels) reelBox(p);
 }
 // 🎬 REEL (published fire and crash posts, with a reel Worker set up): pick a few radio lines (dispatch, size-up,
-// under control and clearing are preselected), give each its audio, make the reel, watch it, download it.
+// under control and clearing are preselected) and make a draft; then listen to each clip, edit captions and titles,
+// trim or drop clips, render, watch, download (edit and render again as often as needed).
 // Nothing is posted: the owner uploads the video to Facebook by hand.
 async function reelBox(p, again) {
   const el = $("#reelbox"); if (!el) return;
@@ -598,6 +599,45 @@ async function reelBox(p, again) {
   clearTimeout(state.reelTimer);
   if (d.job && ["queued", "picking", "muting", "rendering"].includes(d.job.state)) state.reelTimer = setTimeout(() => { if (location.hash === "#post-" + p.id) reelBox(p, true); }, 8000);
 }
+// The draft editor: titles, and per clip a player of the muted audio, keep/drop, speaker, caption, trims.
+function reelEditor(p, dr, j) {
+  const e = j.edits || {}, ec = new Map((e.clips || []).map((c) => [c.src, c]));
+  const v = (k) => esc(e[k] != null ? e[k] : dr[k] || "");
+  const clock = (sec) => { const h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60, s2 = sec % 60; return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")}:${String(s2).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+  const field = (k, label, n) => `<label>${label} <span class="small">(${n} max)</span><input data-rf="${k}" maxlength="${n}" value="${v(k)}"></label>`;
+  const clips = dr.clips.map((c, i) => {
+    const x = ec.get(c.src) || {};
+    return `<div class="box" style="gap:6px;padding:10px">
+      <label class="sxck" style="padding:0"><input type="checkbox" data-rk="${esc(c.src)}" ${x.keep === false ? "" : "checked"}><span><b>Clip ${i + 1}</b> · ${esc(clock(Number(c.at) || 0))} · ${Number(c.duration).toFixed(1)} s</span></label>
+      <audio controls preload="none" style="width:100%" src="${API}reel/clipaudio?id=${p.id}&f=${encodeURIComponent(c.file)}&v=${encodeURIComponent(j.job_id)}"></audio>
+      <label>Speaker<input data-rs="${esc(c.src)}" maxlength="30" value="${esc(x.speaker != null ? x.speaker : c.speaker || "")}"></label>
+      <label>Caption<textarea data-rt="${esc(c.src)}" style="min-height:90px">${esc(x.text != null ? x.text : c.text)}</textarea></label>
+      <div class="row"><label>Cut from start (s)<input type="number" min="0" step="0.1" data-r0="${esc(c.src)}" value="${x.trim_start || 0}"></label>
+        <label>Cut from end (s)<input type="number" min="0" step="0.1" data-r1="${esc(c.src)}" value="${x.trim_end || 0}"></label></div>
+    </div>`;
+  }).join("");
+  const body = `<div class="box small">${j.state === "done" ? "Change anything below and render again." : "Draft ready. Listen to each clip (private details are already muted), fix the captions and titles, untick a clip to leave it out, cut its start or end, then render."} ▬ marks a muted word. A changed caption is spread over the same stretch of speech.</div>
+    ${field("hook", "Headline", 48)}${field("badge", "Badge", 24)}${field("title", "Title", 60)}${field("place", "Place", 34)}${field("outcome", "Outcome", 120)}
+    ${clips}
+    <button class="btn primary" id="reelrender">${j.state === "done" ? "Render again" : "Render reel"}</button>`;
+  return j.state === "done" ? `<details class="sxg"><summary>Edit and render again</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${body}</div></details>` : `<div style="display:flex;flex-direction:column;gap:10px">${body}</div>`;
+}
+function reelEditorWire(p) {
+  const b = $("#reelrender"); if (!b) return;
+  b.onclick = async () => {
+    const el = $("#reelbox"), q = (sel) => el.querySelector(sel);
+    const edits = { clips: [] };
+    el.querySelectorAll("input[data-rf]").forEach((x) => (edits[x.dataset.rf] = x.value));
+    el.querySelectorAll("input[data-rk]").forEach((x) => {
+      const src = x.dataset.rk, at = (a) => q(`[${a}="${CSS.escape(src)}"]`);
+      edits.clips.push({ src, keep: x.checked, speaker: at("data-rs").value, text: at("data-rt").value, trim_start: Number(at("data-r0").value) || 0, trim_end: Number(at("data-r1").value) || 0 });
+    });
+    if (edits.clips.filter((c) => c.keep).length < 2) return toast("Keep 2 or more clips.");
+    b.disabled = true;
+    try { await api("reel/render", { id: p.id, edits }); toast("Rendering: a few minutes"); await reelBox(p, true); }
+    catch (e) { toast(e.message, 7000); b.disabled = false; }
+  };
+}
 function drawReel(p) {
   const { d, picks } = state.reel, el = $("#reelbox");
   if (d.why) { el.innerHTML = `<h2>🎬 Reel</h2><div class="box small">${esc(d.why)}</div>`; return; }
@@ -609,6 +649,7 @@ function drawReel(p) {
       <a class="btn primary" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${API}reel/video?id=${p.id}&dl=1&v=${encodeURIComponent(j.job_id)}" download>Download reel</a>
       ${res ? `<div class="small"><b>${esc(res.hook || "")}</b><br>${esc(res.summary || "")}<br>${res.clips} clips${res.muted ? ` · ${res.muted} spot(s) muted` : ""}${res.dropped ? ` · ${res.dropped} clip(s) left out (something private was still heard)` : ""}</div>` : ""}
       <div class="small">Nothing was posted. Watch it all the way through, then download it and upload it to Facebook yourself.</div></div>`
+    : j.state === "review" ? (j.error ? `<div class="box small" style="color:var(--red)">${esc(j.error)}</div>` : "")
     : active ? `<div class="box small">⏳ ${esc(j.step || j.state)} · started ${esc(j.updated)}</div>`
     : `<div class="box small" style="color:var(--red)">${j.state === "skipped" ? "Not made" : "Failed"}: ${esc(j.error || "unknown")}</div>`;
   const n = picks.size, missing = d.audio_api ? 0 : [...picks].filter((id) => !has(id)).length;
@@ -621,12 +662,14 @@ function drawReel(p) {
       ${on ? `<div class="small">${has(l.id) ? "✅ Audio saved · replace: " : d.audio_api ? "Audio: from ThinLine when you make the reel, or add a file: " : "Audio: "}<input type="file" accept="audio/*,.wav,.mp3,.m4a" data-ra="${esc(l.id)}" ${active ? "disabled" : ""} style="height:auto;padding:6px"></div>` : ""}
     </div>`;
   }).join("");
-  el.innerHTML = `<h2>🎬 Reel</h2>${job}
-    <div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most. The reel shows only those.
+  const editor = d.draft && j && ["review", "done"].includes(j.state) ? reelEditor(p, d.draft, j) : "";
+  const picker = `<div class="box small">Tick the lines that tell the story (dispatch, size-up, under control, clearing), ${d.max} at most. The reel shows only those.
       ${d.audio_api ? "Each ticked call's audio comes from ThinLine; add a file only to replace one." : "Download each ticked call from ThinLine and add its file here (REEL_AUDIO is off or ThinLine isn't set up)."}
       House numbers, phone numbers, plates, dates of birth and names are muted before the video is made.${d.filtered ? "" : " This post's tracking names no channel, so every saved line from its time is listed."}${d.cut ? " Only the first 150 lines are shown." : ""}</div>
     ${d.lines && d.lines.length ? lines : `<div class="box small">No saved radio traffic for this post's time (saved traffic is kept for D1_KEEP_DAYS days).</div>`}
-    <button class="btn primary" id="reelgo" ${n < 2 || n > d.max || missing || active ? "disabled" : ""}>${active ? "Making the reel…" : n < 2 ? "Tick 2 or more lines" : missing ? `Add audio for ${missing} line${missing > 1 ? "s" : ""}` : `Make reel from ${n} lines`}</button>`;
+    <button class="${editor ? "btn" : "btn primary"}" id="reelgo" ${n < 2 || n > d.max || missing || active ? "disabled" : ""}>${active ? "Working on the reel…" : n < 2 ? "Tick 2 or more lines" : missing ? `Add audio for ${missing} line${missing > 1 ? "s" : ""}` : `${editor ? "Start over: new draft" : "Make draft"} from ${n} lines`}</button>`;
+  el.innerHTML = `<h2>🎬 Reel</h2>${job}${editor}${editor || active ? `<details class="sxg"><summary>${editor ? "Start over with other lines" : "Lines"}</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${picker}</div></details>` : picker}`;
+  reelEditorWire(p);
   el.querySelectorAll("input[data-rl]").forEach((c) => c.onchange = () => { c.checked ? picks.add(c.dataset.rl) : picks.delete(c.dataset.rl); drawReel(p); });
   el.querySelectorAll("input[data-ra]").forEach((f) => f.onchange = async () => {
     const file = f.files && f.files[0]; if (!file) return;
@@ -641,7 +684,7 @@ function drawReel(p) {
   });
   if ($("#reelgo")) $("#reelgo").onclick = async () => {
     $("#reelgo").disabled = true;
-    toast(d.audio_api ? "Getting the audio from ThinLine…" : "Starting…"); try { await api("reel/start", { id: p.id, lines: [...picks] }); toast("Reel started: a few minutes"); await reelBox(p, true); }
+    toast(d.audio_api ? "Getting the audio from ThinLine…" : "Starting…"); try { await api("reel/start", { id: p.id, lines: [...picks] }); toast("Making the draft: a minute or two"); await reelBox(p, true); }
     catch (e) { toast(e.message, 7000); $("#reelgo").disabled = false; }
   };
 }
