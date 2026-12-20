@@ -3759,6 +3759,17 @@ function wordingChecks(text) {
   }
   return out;
 }
+// A "Possible Structure Fire" whose own body says crews found fire burning in the building is really a working
+// fire (writing.md FIRE LABELS, Boyd KY 5 fire, post 1751): flag it so the scribe relabels in the same run. Advice only.
+const WORKING_FIRE_WORDS = /\bfire (?:in|inside|into|through) the (?:attic|walls?|ceiling|roof|floors?|basement|crawl ?space|eaves?|rafters|bedroom|kitchen|living room|second floor|upstairs)\b|\bmain body of (?:the )?fire\b|\b(?:fire|flames) showing\b|\bfully (?:engulfed|involved)\b|\bfire (?:has )?(?:extended|spread) (?:to|into)\b|\bburnt (?:timbers|rafters)\b|\b(?:the )?fire (?:is|was|has been) (?:under control|knocked down)\b/i;
+function labelChecks(text) {
+  const lines = String(text || "").split("\n");
+  if (!/\bPossible Structure Fire\b/.test(lines[0] || "")) return [];
+  const end = lines.findIndex((l) => /^Information is (?:\w+ )?from\b/.test(l.trim()));
+  const body = (end >= 0 ? lines.slice(1, end) : lines.slice(1)).join(" ");
+  const m = WORKING_FIRE_WORDS.exec(body);
+  return m ? [`label is "Possible Structure Fire" but the post says "${m[0]}": if crews found fire burning in the building itself (attic, walls, floor, roof, a room), relabel it "Working Structure Fire" now, published posts too; a fire contained to an appliance, stovepipe or chimney flue keeps the label (FIRE LABELS)`] : [];
+}
 // A post whose map point is already coordinates (a mile marker, an intersection, a point along a road) is not
 // searched, so the map never named a town for it: ask the image Worker what is at that point instead. Returns a
 // note for the scribe (PLACE RULES 2b), or null when the lookup is not available.
@@ -5513,7 +5524,7 @@ async function postTool(name, a, env) {
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
     const noMap = scheduled ? mapHold(env, img) : null;
-    const checks = [...headerChecks(text), ...wordingChecks(text)];
+    const checks = [...headerChecks(text), ...labelChecks(text), ...wordingChecks(text)];
     return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}),
       ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
@@ -5579,7 +5590,7 @@ async function postTool(name, a, env) {
     }
     if (row.text !== cur.text || cur.state !== "published") await notifyPost(env, row, "updated", null, cur.text);
     else if (imageNotice) await notifyPost(env, row, "updated", imageNotice, cur.text);
-    const checks = [...headerChecks(text), ...wordingChecks(text)];
+    const checks = [...headerChecks(text), ...labelChecks(text), ...wordingChecks(text)];
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_supersede") {

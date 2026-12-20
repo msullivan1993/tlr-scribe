@@ -49,3 +49,13 @@ assert.equal(wordingChecks(crash + "\n\nUPDATE 2:37 PM: The first unit on scene 
 for (const re of [/narrates the radio/, /Injuries were unknown/, /arrival alone/, /radio jargon/, /can cancel/]) assert.ok(radio.some((x) => re.test(x)), String(re));
 assert.equal(wordingChecks(crash + " Crews requested a medical helicopter for an adult male." + foot).length, 0);
 console.log("header ok");
+// A Possible Structure Fire whose body says fire was found in the building is flagged for a Working relabel (FIRE LABELS).
+let lc = w.slice(w.indexOf("const WORKING_FIRE_WORDS")); lc = lc.slice(0, lc.indexOf("\n}\n") + 3);
+const labelChecks = new Function(lc + "; return labelChecks;")();
+const fire = "🔥 Possible Structure Fire · 10600 block of KY 5 · Ashland, Boyd County, KY · Dec 19, 2026, 7:25 PM\n\nCannonsburg VFD is responding to a possible structure fire.";
+assert.equal(labelChecks(fire + "\n\nUPDATE 8:04 PM: Crews found fire in the attic, and the fire is under control." + foot).length, 1);
+assert.equal(labelChecks(fire + "\n\nUPDATE 7:50 PM: Crews are working on the main body of fire." + foot).length, 1);
+assert.equal(labelChecks(fire + "\n\nUPDATE 7:33 PM: The first unit on scene reports smoke from the eave, and everyone is out." + foot).length, 0);
+assert.equal(labelChecks(fire.replace("Possible", "Working") + "\n\nUPDATE 8:04 PM: Crews found fire in the attic." + foot).length, 0);
+assert.equal(labelChecks("🔥 Possible Structure Fire · Ashland, Boyd County, KY · Dec 19, 2026, 7:25 PM\n\nFire showing is written in the footer only." .replace("Fire showing is written in the footer only.", "Ashland FD is responding.") + "\n\nInformation is from scanner. Fire showing.").length, 0);
+
