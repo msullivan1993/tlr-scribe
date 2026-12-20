@@ -3342,6 +3342,13 @@ async function mcpTool(name, a, env) {
     const fresh = { results: picked.sort((x, y) => x.id - y.id) }; // hand them over in time order
     const held = await db.prepare("SELECT id, kind, claimed_by, claimed_at FROM items WHERE status = 'claimed' AND claimed_at >= ?1 ORDER BY id").bind(now - STALE).all();
     const inc = await db.prepare("SELECT id, title, post_ref, track, created_at, updated_at FROM incidents WHERE status = 'open' ORDER BY id").all();
+    // LATE CLEARINGS: incidents ended in the last ENDED_MATCH_MINUTES (default 60), so a clearing that reaches a run
+    // after a timeout or another end (the radio batch came in after the run that closed it) can still be matched
+    // by station, unit and radio ID (ENDINGS AND CLEARING). Before this the bot only saw open incidents and
+    // skipped such clearings as matching nothing (Porter Township SR 140 crash, post 1774, 2026-12-20).
+    const endedMin = Math.min(Math.max(Number(env.ENDED_MATCH_MINUTES) || 60, 0), 240);
+    const ended = endedMin ? await db.prepare("SELECT id, title, post_ref, track, created_at, ended_at FROM incidents WHERE status = 'ended' AND ended_at >= ?1 ORDER BY id")
+      .bind(now - endedMin * 60000).all() : { results: [] };
     const wx = await noteGet(env, "weather");
     const storm = await noteGet(env, "storm");
     const outages = String(env.OUTAGE_MAPS || "").trim() ? await noteGet(env, "outages") : null;
@@ -3362,6 +3369,7 @@ async function mcpTool(name, a, env) {
       more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
       open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
+      recently_ended: (ended.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track.length > 1500 ? r.track.slice(-1500) : r.track, started: localTime(r.created_at), ended: localTime(r.ended_at) })),
       weather: wx ? { text: wx.text, updated: localTime(wx.updated_at) } : null,
       storm_tracker: storm && storm.text ? { text: storm.text, updated: localTime(storm.updated_at) } : null,
       ...(outages ? { power_outages: { text: outages.text, updated: localTime(outages.updated_at) } } : {}),

@@ -62,7 +62,9 @@ console.log("runlog:", await tool("runlog_write", { run: "main", text: "📋 RUN
 console.log("storm:", await tool("storm_save", { text: "Storm calls: 2" }));
 w = await tool("get_work", {});
 console.log("work:", JSON.stringify({ open: w.open_incidents, storm: w.storm_tracker, last: w.last_runlog }).slice(0, 400));
-console.log("end:", await tool("incident_end", { id: inc.id, note: "cleared" }), (await tool("get_work", {})).open_incidents.length);
+{ const ew = await tool("incident_end", { id: inc.id, note: "cleared" }); const gw = await tool("get_work", {});
+  if (gw.open_incidents.length || !(gw.recently_ended || []).some((x) => x.id === inc.id && x.ended)) throw new TypeError("get_work recently_ended missing a just-ended incident: " + JSON.stringify(gw.recently_ended));
+  console.log("end:", ew, "recently_ended ok"); }
 console.log("release:", await tool("release", { ids: [5] }));
 console.log("err:", await tool("incident_end", { id: 999 }));
 const st = await W.fetch(new Request("https://x/status", { headers: { "X-Status-Secret": "t" } }), env, { waitUntil() {} });
