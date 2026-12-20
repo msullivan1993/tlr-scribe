@@ -5723,6 +5723,7 @@ const SETTINGS = [
   ruleStg("INJURY_DETAIL", "enum", "Injury detail", "condition: only a plain condition (\"minor injuries\") · basic: a simple injury may be named (\"a possible broken arm\"), never graphic.", { options: ["condition", "basic"] }),
   ruleStg("ROAD_BLOCK_POST", "enum", "Road blocks", "blocked: trees, wires, slides or debris blocking a road are posted · extended: only when the radio says the road stays closed for an extended time.", { options: ["blocked", "extended"] }),
   ruleStg("SCENE_FLIGHT_DRAFT", "enum", "Scene flights always a draft", "on: a medical helicopter sent to a scene in your counties always ends as an update or a draft, even with Landing zones skipped. Never auto-posted.", { options: ONOFF, def: "off" }),
+  ruleStg("HELICOPTER_UPDATES", "enum", "Helicopter updates", "none: only \"a medical helicopter was requested\" · basic: name the responding helicopter and write when it is cancelled.", { options: ["none", "basic"] }),
   ruleStg("LZ_REASON", "enum", "Landing zone reason", "none: never say why the helicopter is needed · basic: the reason in plain words (\"for a stroke patient\").", { options: ["none", "basic"] }),
   ruleStg("IMAGES", "enum", "Bot asks for map images", "on: a map image on every new incident post. How images look is under Images.", { options: ONOFF }),
   ruleStg("STORM_MODE", "enum", "Storm mode", "off: storm calls are always handled one by one.", { options: ONOFF }),
