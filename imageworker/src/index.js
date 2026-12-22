@@ -85,6 +85,7 @@ async function censusGeocode(q) {
     if (!m || !m.coordinates) return null;
     const c = ((m.geographies || {}).Counties || [])[0] || {};
     return { source: "Census", lon: m.coordinates.x, lat: m.coordinates.y, name: m.matchedAddress || "", type: "address",
+      place: (m.addressComponents || {}).city || String(m.matchedAddress || "").split(",")[1] || "",
       county: c.NAME || c.BASENAME || "", st: ((m.addressComponents || {}).state || "").toUpperCase() };
   } catch { return null; }
 }
@@ -182,8 +183,42 @@ function streetOnly(q) {
 }
 const uniq = (a) => [...new Set(a.filter(Boolean))];
 
+// THE SAME STREET NAME TWICE IN A COUNTY: Portsmouth OH has a 17th Street and so does the area west of it, both in
+// Scioto County, so the county alone let a pin 3.5 miles off pass (2026-12-21). For a house number, a result in the
+// named town goes before one that isn't, and Mapbox's point is checked against the Census answer.
+const townKey = (t) => String(t || "").toLowerCase().replace(/\b(city|village|town) of\b/g, "").replace(/[^a-z]/g, "");
+function townsOf(q, l3) {
+  const l3Town = (String(l3 || "").match(/^\s*([^,]+?)\s*,\s*[^,]+?\s+(?:Co|County|Parish|Borough)\.?\s*,/) || [])[1];
+  const parts = String(q).split(",");
+  const qTown = parts.length > 2 ? parts[1] : "";
+  return uniq([qTown, l3Town].filter((t) => t && !/\b(?:Co|County|Parish|Borough|Twp|Township)\b/i.test(t)).map(townKey));
+}
+function inTown(c, towns) { return [c.place, c.locality].some((t) => t && towns.includes(townKey(t))); }
+// The Census match is the address asked for: the same house number and every word of the street's name.
+const STREET_KINDS = /^(?:n|s|e|w|north|south|east|west|street|st|avenue|ave|road|rd|drive|dr|lane|ln|court|ct|boulevard|blvd|place|pl|circle|cir|highway|hwy|pike|way|terrace|ter|trail|trl|parkway|pkwy)$/;
+function sameAddress(q, name) {
+  const words = (t) => String(t).split(",")[0].toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/);
+  const a = words(q), b = words(name);
+  return a[0] === b[0] && a.slice(1).filter((w) => !STREET_KINDS.test(w)).every((w) => b.includes(w));
+}
+function metersApart(a, b) {
+  const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r;
+  return Math.sqrt(x * x + y * y) * 6371000;
+}
+// Mapbox's results that are in the county -> the one to use, or the Census point when Mapbox looks like the other
+// street: Census has this exact address in the named town, and Mapbox is far from it. Over 500 m when Mapbox only
+// has the street or puts it in another town; over 1500 m (more than the two ever differ along one block) otherwise.
+function pickAddress(q, hits, census, towns) {
+  const hit = (towns.length && (hits.find((c) => c.type === "address" && inTown(c, towns)) || hits.find((c) => inTown(c, towns)))) || hits[0];
+  if (!hit || !towns.length) return hit;
+  const c = census.find((x) => inTown(x, towns) && sameAddress(q, x.name));
+  if (!c) return hit;
+  const sure = hit.type === "address" && inTown(hit, towns);
+  return metersApart(hit, c) > (sure ? 1500 : 500) ? c : hit;
+}
+
 // Pick a location. Every search is kept inside the incident's county (line 3) and a result is only used when
-// it is in that county. In order: Mapbox for the place as written; Census for street addresses; Mapbox again
+// it is in that county; for a house number the town is compared too (pickAddress). In order: Mapbox for the place as written; Census for street addresses; Mapbox again
 // for other spellings of a state route and with the community from line 3; then the street alone (drawn as a
 // road area, never a pin). Returns { pick, candidates, streetOnly } or, when nothing in the county matches,
 // { pick: null, fallback: true, area } where area is the town or county to show without a pin.
@@ -202,11 +237,12 @@ async function locate(q, mode, l3, token) {
   // In the county; or county not reported but inside the county's box; or no county to check against.
   const good = (c) => c.inCounty === true || (c.inCounty === null && (!want || inBox(c, area && area.bbox)));
   const census = cs.filter(Boolean).map(judge);
+  const towns = address ? townsOf(q, l3) : [], censusGood = census.filter(good);
   const tries = [q, ...uniq([qTown, ...routes]).filter((v) => v !== q)];
   for (let i = 0; i < tries.length; i++) {
     const rs = (await geocodeAll(tries[i], GEO_TYPES[mode], token, opts).catch(() => [])).map(judge);
     candidates.push(...rs);
-    const hit = rs.find(good);
+    const hit = address ? pickAddress(q, rs.filter(good), censusGood, towns) : rs.find(good);
     if (hit) return { pick: hit, candidates: [...candidates, ...census] };
     if (i === 0) { candidates.push(...census); const c = census.find(good); if (c) return { pick: c, candidates }; }
   }

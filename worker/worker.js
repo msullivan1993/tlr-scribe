@@ -86,8 +86,10 @@
  *   ALERT_URGENT_FIRE_MINUTES  Alerts with an urgent word (structure fire, entrapment, water rescue,
  *                       shooting... see URGENT_ALERT) wake Claude within this long instead. Default 3.
  *                       ALERT_URGENT=off disables; ALERT_URGENT_WORDS (regex) replaces the word list.
+ *   PAGE_FIRST_WORDS    Regex that replaces PAGE_FIRST: pages with these words (crash, fire) are read before other
+ *                       waiting traffic. Sets the order only; it never wakes a run.
  *   MAX_RUN_MINUTES     A run counts as in progress until its run log arrives, or this long. Default 15.
- *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent first; tones-only alerts with no
+ *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent alerts, then crash and fire pages first; tones-only alerts with no
  *                       readable transcript ride along without counting). Work still waiting
  *                       when its run log arrives starts the next run at once. Default 15.
  *   --- Backup transcript poller (catches alerts the webhook missed) ---
@@ -606,6 +608,23 @@ function alertUrgent(env, alert) {
   if (env.ALERT_URGENT_WORDS) { try { re = new RegExp(env.ALERT_URGENT_WORDS, "i"); } catch {} }
   const meta = (alert && alert.metadata) || {};
   return re.test([alert && alert.transcription, alert && alert.message, meta.toneSetName].filter(Boolean).join(" "));
+}
+// PAGES FIRST: which waiting items a run reads first (get_work). A crash or fire page that has no URGENT_ALERT word
+// ("SINGLE VEHICLE 46 US 23", "MVA WITH INJURY") used to wait behind every radio batch with a keyword in it, so on a
+// busy night it missed its run and was drafted 10 minutes later (Floyd KY US 23 crash, 2026-12-21). This only sets the
+// order inside a run: it never wakes a run or starts an urgent one. The 45/46 codes are Kentucky's crash codes; a
+// false match (a house number 1046) costs nothing but the order. PAGE_FIRST_WORDS (regex) replaces the list.
+const PAGE_FIRST = /\b(CRASH(?:ED)?|WRECK(?:ED)?|COLLISION|(?:AUTO|CAR|TRAFFIC|VEHICLE|VEHICULAR|MOTORCYCLE|INJURY) ACCIDENT|ACCIDENT (?:WITH|INVOLVING)|MV[ACI]S?|ROLL(?:ED)? ?OVER|OVERTURNED|HEAD ON|(?:VEHICLE|CAR|TRUCK|SEMI|SUV|MOTORCYCLE|ATV) (?:VS\.?|VERSUS|INTO|OVER|HIT|STRUCK)|(?:STRUCK|HIT) BY (?:A |THE )?(?:VEHICLE|CAR|TRUCK|SEMI)|(?:PEDESTRIAN|BICYCLE|BICYCLIST) (?:STRUCK|HIT)|10[- ]?4[56]|(?:A|VEHICLE|CAR) 4[56]|ENTRAP(?:PED|MENT)|TRAPPED|(?:STRUCTURE|HOUSE|HOME|RESIDENTIAL|COMMERCIAL|BUILDING|TRAILER|APARTMENT|GARAGE|BARN|SHED|CHIMNEY|KITCHEN|ELECTRICAL|VEHICLE|CAR|TRUCK|BRUSH|GRASS|WOODS?|FOREST|WILDLAND|DUMPSTER|WORKING) FIRE|ON FIRE|FLAMES|FULLY INVOLVED|SMOKE (?:SHOWING|COMING)|HEAVY SMOKE)\b/i;
+function pageFirst(env, body) {
+  let re = PAGE_FIRST;
+  if (env.PAGE_FIRST_WORDS) { try { re = new RegExp(env.PAGE_FIRST_WORDS, "i"); } catch {} }
+  // Only what was said: the header names the channel ("Cabell Fire"), which is not a call type.
+  return re.test(String(body || "").split("\n").filter((l) => !l.startsWith("🚨")).join(" "));
+}
+// 0 = urgent alert, 1 = crash or fire page, 2 = radio batch with an URGENT_CONTEXT line (urgent 2), 3 = the rest.
+function workRank(env, r) {
+  if (r.kind === "alert") return Number(r.urgent) ? 0 : pageFirst(env, r.body) ? 1 : 3;
+  return Number(r.urgent) >= 2 ? 2 : 3;
 }
 function alertUrgentGap(env) {
   return Math.min(Number(env.ALERT_URGENT_FIRE_MINUTES ?? 3), Number(env.WAKE_EVERY_MINUTES ?? 3));
@@ -1756,7 +1775,7 @@ async function collectContext(env, results, keywords) {
       lines.push(...corr.map((r) => "📝 " + fmtLine(r)));
     }
     const text = `📎 CONTEXT (radio traffic, not an alert)\n\n${lines.join("\n\n")}`;
-    const d1 = await storeItem(env, "context", { body: text, firstTs: batch.length ? Number(batch[0].timestamp || 0) : null, urgent: lastBundleUrgent });
+    const d1 = await storeItem(env, "context", { body: text, firstTs: batch.length ? Number(batch[0].timestamp || 0) : null, urgent: lastBundleUrgent ? (urgentContextRe(env).test(batch.map((r) => r.text).join("\n")) ? 2 : 1) : 0 });
     if (!d1.ok) {
       console.warn("context: the radio batch was not saved (will retry next minute)");
       if (c > 0) await env.SEEN.put("ctx:backlog", "1");
@@ -2611,7 +2630,7 @@ async function storeItem(env, kind, { callId = null, body, firstTs = null, urgen
     const db = await store(env);
     if (!db) return { ok: false };
     const row = await db.prepare(`INSERT OR IGNORE INTO items (kind, call_id, created_at, first_ts, urgent, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id`)
-      .bind(kind, callId == null ? null : String(callId), Date.now(), firstTs == null ? null : Number(firstTs), urgent ? 1 : 0, String(body)).first();
+      .bind(kind, callId == null ? null : String(callId), Date.now(), firstTs == null ? null : Number(firstTs), Number(urgent) || 0, String(body)).first();
     return { ok: true, id: row ? row.id : null, duplicate: !row };
   } catch (e) {
     console.error("d1: could not save", kind, e && e.message ? e.message : e);
@@ -2733,7 +2752,7 @@ const MCP_TOOLS = [
   {
     name: "get_work",
     description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first; an item may carry hints: the rules modules its text calls for), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
-    inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default RUN_MAX_ITEMS, 15). Urgent items come first." } } },
+    inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default RUN_MAX_ITEMS, 15). Urgent alerts and crash and fire pages come first." } } },
   },
   {
     name: "claim",
@@ -3378,8 +3397,8 @@ async function mcpTool(name, a, env) {
   const now = Date.now();
   const STALE = 15 * 60000;
   if (name === "get_work") {
-    // SHORT RUNS: a run takes at most RUN_MAX_ITEMS items (default 15), urgent ones (incident keywords,
-    // found/located) first, then oldest first. When more are waiting, the run finishes and its run log
+    // SHORT RUNS: a run takes at most RUN_MAX_ITEMS items (default 15), urgent alerts and crash and
+    // fire pages first (PAGES FIRST, below), then oldest first. When more are waiting, the run finishes and its run log
     // starts the next run at once, so traffic that arrives during a busy run is never stuck behind it.
     const max = Math.min(Math.max(Number(a.max_items) || Number(env.RUN_MAX_ITEMS || 15), 1), 100);
     // Tones-only alerts (no readable transcript) take seconds to handle, so they ride along without counting
@@ -3393,13 +3412,18 @@ async function mcpTool(name, a, env) {
         .bind(now, now - urgentRunMs(env)).first());
     }
     if (!urgentRun && env.SEEN) await env.SEEN.put("run:picked", String(now), { expirationTtl: 86400 }); // the woken run started (BACKUP check)
-    const pool = (await db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE ${urgentRun ? "kind = 'alert' AND COALESCE(urgent, 0) = 1 AND " : ""}(status = 'new' OR (status = 'claimed' AND claimed_at < ?1))
-      ORDER BY COALESCE(urgent, 0) DESC, id LIMIT ?2`).bind(now - STALE, max + TONES_EXTRA + 1).all()).results || [];
+    // PAGES FIRST (workRank): urgent alerts, then crash and fire pages, then batches with an URGENT_CONTEXT line,
+    // then everything else in the order it came in. A batch that only has a keyword takes its turn by time.
+    const waitingSql = (where, order, limit) => db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE ${where} AND (status = 'new' OR (status = 'claimed' AND claimed_at < ?1)) ORDER BY ${order} LIMIT ?2`)
+      .bind(now - STALE, limit).all();
+    const waitAlerts = (await waitingSql(urgentRun ? "kind = 'alert' AND COALESCE(urgent, 0) = 1" : "kind = 'alert'", "COALESCE(urgent, 0) DESC, id", 300)).results || [];
+    const waitContext = urgentRun ? [] : (await waitingSql("kind = 'context'", "CASE WHEN urgent >= 2 THEN 0 ELSE 1 END, id", max + 1)).results || [];
+    const pool = [...waitAlerts, ...waitContext].map((r) => ({ ...r, rank: workRank(env, r) })).sort((x, y) => x.rank - y.rank || x.id - y.id);
     const picked = [];
     let counted = 0, tones = 0;
     for (const r of pool) {
       const tonesOnly = r.kind === "alert" && /\(tones were sent(, but the transcript was unreadable|; no transcript came through)/.test(String(r.body || ""));
-      if (tonesOnly ? tones >= TONES_EXTRA : counted >= max) { if (!tonesOnly && counted >= max) break; continue; }
+      if (tonesOnly ? tones >= TONES_EXTRA : counted >= max) continue; // tones-only ones further down still ride along
       picked.push(r);
       if (tonesOnly) tones++; else counted++;
     }
@@ -5885,6 +5909,7 @@ const SETTINGS = [
   stg("ALERT_URGENT", "Wakes", "enum", "Urgent alerts wake sooner", "", { def: "on", options: ONOFF, advanced: true }),
   stg("ALERT_URGENT_FIRE_MINUTES", "Wakes", "int", "Urgent alerts within (minutes)", "", { def: "3", min: 0, max: 60, advanced: true }),
   stg("ALERT_URGENT_WORDS", "Wakes", "regex", "Urgent alert words (regex)", "Empty = the built-in list.", { advanced: true }),
+  stg("PAGE_FIRST_WORDS", "Wakes", "regex", "Pages read first (regex)", "Crash and fire pages are read before other waiting traffic. Empty = the built-in list.", { advanced: true }),
   stg("MAX_RUN_MINUTES", "Wakes", "int", "A run counts as running for (minutes)", "", { def: "15", min: 5, max: 60, advanced: true }),
   stg("RUN_MAX_ITEMS", "Wakes", "int", "Most items per run", "", { def: "15", min: 1, max: 100, advanced: true }),
   stg("CLAUDE_FIRE_URL", "Wakes", "url", "Main task trigger address", "Changing it needs the token again.", { pair: "CLAUDE_FIRE_TOKEN" }),

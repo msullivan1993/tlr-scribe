@@ -28,11 +28,11 @@ const tool = async (name, args) => { const r = await call("tools/call", { name, 
 await call("initialize", { protocolVersion: "2025-06-18" });
 await tool("get_work", {}); // creates tables
 const now = Date.now();
-for (let i = 0; i < 5; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body, urgent) VALUES ('context', ?1, ?2, 'new', ?3, ?4)").run("c" + i, now + i, "📎 CONTEXT batch " + i, i === 4 ? 1 : 0);
+for (let i = 0; i < 5; i++) sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body, urgent) VALUES ('context', ?1, ?2, 'new', ?3, ?4)").run("c" + i, now + i, "📎 CONTEXT batch " + i, i === 4 ? 2 : 0);
 const w = await tool("get_work", {});
 const ids = w.new_context.map((c) => c.text.slice(-7));
 assert.equal(ids.length, 3);
-assert.ok(ids.includes("batch 4"), "urgent batch comes first even though it is newest");
+assert.ok(ids.includes("batch 4"), "a batch with an urgent line comes first even though it is newest");
 assert.equal(w.more_waiting, true);
 assert.deepEqual(ids, [...ids].sort(), "handed over in time order");
 await tool("mark", { items: w.new_context.map((c) => ({ id: c.id, outcome: "context: done" })) });
@@ -51,6 +51,27 @@ assert.equal(w2.more_waiting, true, "the fourth real alert still waits");
 const w3 = await tool("get_work", { max_items: 10 });
 assert.equal(w3.new_alerts.length, 8);
 assert.equal(w3.more_waiting, false);
+// PAGES FIRST: a crash or fire page is read before batches that only have a keyword, whatever came in first, and
+// before routine EMS pages; a channel named "Fire" does not make a page a fire page (Floyd KY crash 2026-12-21).
+{
+  sq.prepare("UPDATE items SET status = 'done'").run();
+  const b = Date.now() + 5000;
+  const add = (kind, key, body, urgent) => sq.prepare("INSERT INTO items (kind, call_id, created_at, status, body, urgent) VALUES (?1, ?2, ?3, 'new', ?4, ?5)").run(kind, key, b, body, urgent);
+  add("context", "pf1", "📎 CONTEXT keyword one", 1);
+  add("alert", "pf2", "🚨 Test / Fire\n📻 \"CHEST PAIN 200 MAIN STREET\"", 0);
+  add("context", "pf3", "📎 CONTEXT keyword two", 1);
+  add("alert", "pf4", "🚨 Test / Dispatch\n📻 \"REPORT OF A SINGLE VEHICLE 46 US 23 TRUCK HITS A GUARDRAIL\"", 0);
+  add("alert", "pf5", "🚨 Test / Dispatch\n📻 \"MVA WITH INJURY STATE ROUTE 7\"", 0);
+  add("context", "pf6", "📎 CONTEXT rollover", 2);
+  add("alert", "pf7", "🚨 Test / Dispatch\n📻 \"WORKING FIRE\"", 1);
+  const got = async (n) => { const g = await tool("get_work", { max_items: n }); return [...g.new_alerts, ...g.new_context].sort((x, y) => x.id - y.id).map((x) => x.text); };
+  assert.deepEqual(await got(1), ["🚨 Test / Dispatch\n📻 \"WORKING FIRE\""]);
+  const three = await got(3);
+  assert.ok(three.some((t) => /VEHICLE 46/.test(t)) && three.some((t) => /MVA/.test(t)) && three.some((t) => /WORKING/.test(t)));
+  assert.ok((await got(4)).some((t) => /rollover/.test(t)), "then the batch with an urgent line");
+  const five = await got(5);
+  assert.ok(five.some((t) => /keyword one/.test(t)) && !five.some((t) => /CHEST PAIN/.test(t)), "the rest in time order");
+}
 console.log("shortruns ok");
 
 // MODULE HINTS: items whose text needs modules/mile-markers.md carry hints ["mile marker"]; others carry none.

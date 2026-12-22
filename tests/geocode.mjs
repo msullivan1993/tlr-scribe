@@ -9,7 +9,7 @@ const { expectedCounty, locate, normQuery, routeVariants, streetOnly } = await i
 
 // Fake Mapbox: the county lookup answers with Lawrence County OH; place searches answer from `mb`
 // (q -> [county, type]); the Census answers from `cen` (q -> county).
-let mb = {}, cen = {}, calls = [];
+let mb = {}, cen = {}, calls = [], cenAt = [-82.601, 38.501];
 const feat = (county, type, name, extra = {}) => ({ geometry: { coordinates: [-82.6, 38.5] }, properties: { full_address: name, name, feature_type: type, context: county ? { district: { name: county }, region: { region_code: "OH" } } : { region: { region_code: "OH" } }, ...extra } });
 globalThis.fetch = async (u) => {
   u = new URL(String(u));
@@ -18,12 +18,12 @@ globalThis.fetch = async (u) => {
     calls.push(`${types}|${q}|${u.searchParams.get("bbox") ? "box" : ""}`);
     if (types === "district") return new Response(JSON.stringify({ features: [feat(null, "district", "Lawrence County", { bbox: [-82.9, 38.4, -82.4, 38.8] })] }));
     const hits = mb[q] || [];
-    return new Response(JSON.stringify({ features: hits.map(([c, t, x]) => { const f = feat(c, t, (x && x.name) || q); if (x && x.ctx) Object.assign(f.properties.context, x.ctx); return f; }) }));
+    return new Response(JSON.stringify({ features: hits.map(([c, t, x]) => { const f = feat(c, t, (x && x.name) || q); if (x && x.at) f.geometry.coordinates = x.at; if (x && x.ctx) Object.assign(f.properties.context, x.ctx); return f; }) }));
   }
   if (u.hostname === "geocoding.geo.census.gov") {
     const q = u.searchParams.get("address"); calls.push(`census|${q}`);
     const c = cen[q];
-    return new Response(JSON.stringify({ result: { addressMatches: c ? [{ coordinates: { x: -82.647, y: 38.503 }, matchedAddress: q.toUpperCase(), geographies: { Counties: [{ NAME: c }] }, addressComponents: { state: "OH" } }] : [] } }));
+    return new Response(JSON.stringify({ result: { addressMatches: c ? [{ coordinates: { x: cenAt[0], y: cenAt[1] }, matchedAddress: q.toUpperCase(), geographies: { Counties: [{ NAME: c }] }, addressComponents: { state: "OH" } }] : [] } }));
   }
   return new Response("{}");
 };
@@ -78,5 +78,24 @@ assert.equal(r.pick, null); assert.equal(r.fallback, true); assert.equal(r.area.
 mb = {};
 r = await locate("100 Nowhere Road, Lawrence County, OH", "pin", "Windsor Twp, Lawrence Co, OH", "t");
 assert.equal(r.pick, null); assert.equal(r.area.mode, "county"); assert.equal(r.area.name, "Lawrence County");
+// The same street name twice in one county: the town and the Census point decide, not the county alone.
+{
+  const q = "1700 17th Street, Portsmouth, OH", l3 = "Portsmouth, Scioto Co, OH", far = [-83.04011, 38.76091], city = [-82.97879, 38.74424];
+  const inPlace = (name) => ({ ctx: { place: { name } } });
+  const at = async (hits, c) => { mb = { [q]: hits }; cen = c ? { [q]: "Scioto County" } : {}; cenAt = city; return (await locate(q, "block", l3, "t")).pick; };
+  // Mapbox lands on the other street, whatever it says about it: only the street, another town, or the same post office town.
+  for (const h of [["Scioto County", "street", { at: far }], ["Scioto County", "address", { at: far, ...inPlace("West Portsmouth") }], ["Scioto County", "address", { at: far, ...inPlace("Portsmouth") }]]) {
+    const p = await at([h], true);
+    assert.equal(p.source, "Census"); assert.equal(p.lon, city[0]);
+  }
+  // Two Mapbox results in the county and no Census answer: the one in the named town.
+  let p = await at([["Scioto County", "address", { at: far, ...inPlace("West Portsmouth") }], ["Scioto County", "address", { at: city, ...inPlace("Portsmouth") }]], false);
+  assert.equal(p.source, "Mapbox"); assert.equal(p.lon, city[0]);
+  // They agree (a block apart): Mapbox stays. No Census answer and one result: used as before.
+  p = await at([["Scioto County", "address", { at: [-82.9795, 38.7443], ...inPlace("Portsmouth") }]], true);
+  assert.equal(p.source, "Mapbox");
+  p = await at([["Scioto County", "address", { at: far }]], false);
+  assert.equal(p.source, "Mapbox");
+}
 fs.unlinkSync("geo_w.mjs");
 console.log("geocode ok");

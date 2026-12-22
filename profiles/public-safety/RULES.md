@@ -44,6 +44,7 @@ HARD RULES
    - The same label under a different system is a different channel ("Scioto OH Public Safety / PFD-1" is Portsmouth Fire; "Johnson KY Public Safety / PFD" is Paintsville Fire).
    - An alert from any other channel: mark it "skipped, channel not in key".
 7. Channels whose can_start in channels.csv begins with "NO" (EMS, air medical, tac and fireground channels) never start an incident, except as an ON-SCENE REPORT (STARTING A POST FROM CONTEXT). They only update an existing one, or supply a call type to a garbled page (FILTER). Otherwise skip them.
+   - CHECK BEFORE SKIPPING: never skip a crash, fire, rescue or entrapment page as "updates only" from the channel's name or from memory. Look the row up (step 1c) and read its can_start: a "Fire/EMS" paging channel often says yes. Only a can_start beginning with "NO" is updates-only, and the run log line quotes it: "skipped, updates-only (<label>, can_start NO)".
 
 INPUT (from get_work)
 A raw alert (new_alerts, each with an id) looks like this:
