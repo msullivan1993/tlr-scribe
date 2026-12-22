@@ -18,6 +18,6 @@ const where = (re) => Object.entries(all).filter(([, t]) => re.test(t)).map(([f]
 for (const [re, file] of [[/^LABELS \(incident type/m, "writing.md"], [/^POST FORMAT/m, "writing.md"], [/^WRITING THE POST$/m, "writing.md"], [/^CONTENT RULES/m, "writing.md"],
   [/^WEB SEARCHES:/m, "location.md"], [/^LOCATION \(the location part/m, "location.md"], [/^ROAD CHECK/m, "location.md"], [/^PLACE RULES/m, "location.md"],
   [/^- C\. A crash DISPATCHED/m, "auto-post.md"], [/^- F\. A hazardous/m, "auto-post.md"], [/^- G\. A gas leak/m, "auto-post.md"],
-  [/^FILTER \(decide this first/m, "RULES.md"], [/^MATCHING TRAFFIC TO INCIDENTS/m, "RULES.md"], [/^ENDINGS AND CLEARING/m, "RULES.md"], [/^STEPS$/m, "RULES.md"], [/^A TONE-OUT IS A PAGE/m, "RULES.md"]])
+  [/^FILTER \(decide this first/m, "RULES.md"], [/^MATCHING TRAFFIC TO INCIDENTS/m, "RULES.md"], [/^ENDINGS AND CLEARING/m, "RULES.md"], [/^STEPS$/m, "RULES.md"], [/^A TONE-OUT IS A PAGE/m, "RULES.md"], [/^- ONE OPEN CRASH IN THE COUNTY/m, "RULES.md"]])
   assert.deepEqual(where(re), [file], `${re} should be only in ${file}`);
 console.log("rules layout ok:", Buffer.byteLength(rules), "bytes in RULES.md,", mods.length, "modules");
