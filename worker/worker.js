@@ -127,6 +127,10 @@
  *   SAME_NUMBER         "off" to stop get_work adding same_number_earlier: earlier lines (SAME_NUMBER_MINUTES, default
  *                       90) on the same system that say a new item's house number, so a clear page an earlier run
  *                       skipped is read with the garbled one being drafted. Default on.
+ *   OUTCOME_LINES       "off" to stop get_work adding outcome_lines to incidents: lines heard in the incident's county
+ *                       since its dispatch that sound like how it ended (no injuries, a refusal, a road reopened, units
+ *                       clear). Until the bot settles them (outcomes_checked) the incident can't time out or end.
+ *                       Default on; only for incidents whose title names a county.
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
  *   CONTEXT_URGENT_FIRE_MINUTES  Traffic with an incident keyword wakes Claude within this long. Default 2.
@@ -2747,6 +2751,7 @@ function itemHints(text) {
   return h;
 }
 function withHints(o, text) { const h = itemHints(text); if (h.length) o.hints = h; return o; }
+const OUTCOMES_CHECKED = { type: "array", items: { type: "string" }, description: "Keys of outcome_lines this run settled for this incident: put in the post, or ruled out as another call" };
 
 const MCP_TOOLS = [
   {
@@ -2781,13 +2786,13 @@ const MCP_TOOLS = [
   },
   {
     name: "incident_save",
-    description: "Create or update an incident's tracking record (stations, units, channels). Give id to update; leave it out to create. title is the post's first line; track is the full tracking text (stations, units, channels, last traffic). Returns the id.",
-    inputSchema: { type: "object", required: ["title", "track"], properties: { id: { type: "integer" }, title: { type: "string" }, post_ref: { type: "string" }, track: { type: "string" } } },
+    description: "Create or update an incident's tracking record (stations, units, channels). Give id to update; leave it out to create. title is the post's first line; track is the full tracking text (stations, units, channels, last traffic); both are required except when only sending {id, outcomes_checked}. Returns the id.",
+    inputSchema: { type: "object", properties: { id: { type: "integer" }, title: { type: "string" }, post_ref: { type: "string" }, track: { type: "string" }, outcomes_checked: OUTCOMES_CHECKED } },
   },
   {
     name: "incident_end",
-    description: "Mark an incident as ended (it stops showing as open).",
-    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "integer" }, note: { type: "string" } } },
+    description: "Mark an incident as ended (it stops showing as open). Refused while it has outcome_lines nobody has settled.",
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "integer" }, note: { type: "string" }, outcomes_checked: OUTCOMES_CHECKED } },
   },
   {
     name: "runlog_read",
@@ -2838,7 +2843,7 @@ function tsLines(kind, body) {
   if (kind === "context") {
     for (const blk of body.split("\n\n")) {
       const m = blk.replace(/^📝 /, "").match(/^🎙️ (.*?)(?: \[(\d+|\?)\/(\d+|\?)\])? · 🕒 ([^·\n]*?)(?: · 🆔 ([^\n]*))?\n📻 "([\s\S]*)"$/);
-      if (m) out.push({ when: m[4].trim(), channel: m[1].trim(), ref: m[2] && m[3] ? `${m[2]}/${m[3]}` : "", text: m[6] });
+      if (m) out.push({ when: m[4].trim(), channel: m[1].trim(), ref: m[2] && m[3] ? `${m[2]}/${m[3]}` : "", text: m[6], ...(m[5] ? { radio: (m[5].match(/\d{3,}/) || [""])[0] } : {}) });
     }
   } else {
     const lines = body.split("\n");
@@ -3384,6 +3389,113 @@ async function sameNumberEarlier(db, env, now, items, kind) {
     return { ...it, same_number_earlier: list };
   });
 }
+// OUTCOME LINES (get_work): the line that says how a call ended ("no injuries", "two patient refusals", "units clear
+// of the scene") rarely repeats the address, so runs skipped it as matching nothing, and the timeout then closed
+// the post as quiet (9 of 10 crash posts without an update had an outcome on the air, 2026-12-21 review). Each open
+// or just-ended incident whose title names a county carries the lines heard on that county's systems since its
+// dispatch that sound like an outcome and that no run has settled yet. The bot uses each one or rules it out, and
+// says so with outcomes_checked; until then the incident can't be timed out or ended. OUTCOME_LINES=off turns it off.
+const OUTCOME_PATTERNS = [
+  ["injuries", /\b(?:NO|NEGATIVE|ZERO|WITHOUT|NON)\s+(?:\w+\s+){0,2}?INJUR(?:Y|IES|ED)\b|\b(?:NOBODY|NO ?ONE)\s+(?:IS\s+|WAS\s+)?(?:HURT|INJURED)\b|\bUNINJURED\b|\bMINOR INJUR/],
+  ["occupants", /\b(?:NO|NEGATIVE)\s+ENTRAPMENT\b|\b(?:EVERYONE|EVERYBODY|OCCUPANTS?|DRIVER|PATIENTS?)\b.{0,25}\b(?:OUT OF (?:THE |THEIR )?(?:VEHICLES?|CARS?|TRUCK)|EXTRICATED|FREED)\b/],
+  ["refusal", /\bREFUS(?:E[SD]?|ALS?|ING)\b|\bDECLIN(?:E[SD]?|ING)\b|\bAMA\b|\b(?:NEGATIVE|NO|NON) TRANSPORTS?\b/],
+  ["road", /\b(?:ROAD|ROADWAY|LANES?|TRAFFIC|HIGHWAY|BRIDGE|RAMP)\b.{0,30}\b(?:OPEN|REOPEN(?:ED)?|SHUT ?DOWN|CLOSED|BLOCKED|FLOW(?:ING)?)\b|\b(?:VEHICLES?|CARS?)\b.{0,25}\b(?:OUT OF|OFF) (?:THE )?ROAD(?:WAY)?\b/],
+  ["cancelled", /\b(?:CANCEL(?:L?ED)?|DISREGARD|STAND DOWN)\b.{0,40}\b(?:AIR|HELICOPTER|EVAC|VAC|LZ|LANDING ZONE|FIRE|EMS|UNITS?|COMPANY|STATION|RESPONSE)\b|\b(?:AIR|HELICOPTER|EVAC|LZ|LANDING ZONE|FIRE|EMS|UNITS?|COMPANY|STATION)\b.{0,40}\b(?:CANCEL(?:L?ED)?|DISREGARD|STAND DOWN)\b/],
+  ["clear", /\bCLEAR(?:ING|ED)?\b.{0,20}\b(?:SCENE|COMMAND)\b|\bSCENE\b.{0,12}\bCLEAR(?:ED)?\b|\b(?:ALL|FIRE|\d{2,4})\b.{0,20}\b(?:UNITS|DEPARTMENTS?)\b.{0,20}\bCLEAR(?:ING|ED)?\b|\b(?:TERMINAT\w*\b.{0,15}\bCOMMAND|COMMAND\b.{0,15}\bTERMINAT\w*)\b/],
+];
+const OUTCOME_FIRE = /\bFIRE(?:'?S)? (?:IS |HAS BEEN )?(?:OUT|CONTAINED|KNOCKED DOWN|EXTINGUISHED)\b|\bUNDER CONTROL\b|\bKNOCKED DOWN\b|\bFALSE ALARM\b|\bNOTHING (?:SHOWING|FOUND)\b|\bFOOD ON THE STOVE\b|\bBURNT FOOD\b/;
+const OUTCOME_CRASH = /\b(?:MVA|MVC|WRECK|CRASH|ACCIDENT|AIRBAGS?|RESTRAINED)\b/;
+const OUTCOME_PATIENT = /\bPATIENTS?\b|\bTRANSPORT\w*\b|\bPAIN\b|\b(?:FE)?MALE\b|\bEN ?ROUTE TO\b/;
+// Only the words of a tied unit count for these: on their own they are every medical call and routine status.
+const OUTCOME_TIED = [["transported", /\bTRANSPORT(?:ING|ED)?\b|\b(?:WITH|HAVE) (?:ONE|TWO|THREE|1|2|3) (?:\w+ )?(?:PATIENTS?|(?:FE)?MALES?)\b/], ["clear", /\bCLEAR(?:ING)?\b|\bRETURNING\b|\bBACK IN (?:SERVICE|QUARTERS)\b|\bAVAILABLE\b/]];
+// Kentucky's public 10-codes: 10-45 non-injury crash, signal 8 disregard. Other areas say it in words.
+const OUTCOME_CODES = { KY: [["injuries", /\b10 ?45\b|\b(?:ITS|BE|IS|THIS|THAT|THE|A) (?:A )?45\b/], ["cancelled", /\bSIGNAL (?:8|EIGHT)\b/]] };
+const OUTCOME_MAX = 10, OUTCOME_HOURS = 6;
+function outcomeOn(env) { return String(env.OUTCOME_LINES || "").toLowerCase() !== "off"; }
+// What an incident's record says about where to listen: its county, its dispatch time, its units and channels.
+function outcomeScope(inc) {
+  const title = String(inc.title || "");
+  const c = title.match(/(?:^|[,·])\s*([^,·]+?) County, ([A-Z]{2})\b/);
+  if (!c) return null;
+  const saved = Number(inc.created_at);
+  const heard = tsMinutes(title.replace(/, \d{4}(?=,)/, ""), saved);
+  const made = tsMinutes(formatWhen(saved), saved);
+  const field = (k) => (String(inc.track || "").match(new RegExp(`^${k}:\\s*(.*)$`, "im")) || [])[1] || "";
+  const numbers = new Set([...`${field("Units")} ${field("Stations")}`.matchAll(/\b(\d{2,4})\b/g)].map((m) => m[1]));
+  const radios = new Set([...field("Radios").matchAll(/\b(\d{3,})\b/g)].map((m) => m[1]));
+  return { prefix: `${c[1]} ${c[2]} `.toUpperCase(), state: c[2], from: heard != null && Math.abs(made - heard) < 720 ? heard : made - 15,
+    crash: /crash|collision|struck/i.test(title.split("·")[0]), numbers, radios, channels: field("Channels").toUpperCase() };
+}
+function outcomeKind(scope, x) {
+  const t = x.up;
+  const tied = [...scope.numbers].some((n) => new RegExp(`\\b${n}\\b`).test(t)) || (x.radio && scope.radios.has(x.radio));
+  for (const [kind, re] of [...(OUTCOME_CODES[scope.state] || []), ...OUTCOME_PATTERNS]) {
+    if (!scope.crash && kind === "injuries" && !/INJUR|HURT/.test(t)) continue; // a crash code says nothing about a fire
+    if (re.test(t)) return { kind, tied };
+  }
+  if (!scope.crash && OUTCOME_FIRE.test(t)) return { kind: "result", tied };
+  if (scope.crash && OUTCOME_CRASH.test(t) && OUTCOME_PATIENT.test(t)) return { kind: "patients", tied };
+  if (tied) for (const [kind, re] of OUTCOME_TIED) if (re.test(t)) return { kind, tied };
+  return null;
+}
+// The unsettled outcome lines of each incident: Map id -> [{key, when, channel, text, kind, same_unit?, status}].
+async function outcomeLines(db, env, now, incidents) {
+  const out = new Map();
+  const scoped = outcomeOn(env) ? incidents.map((inc) => ({ inc, scope: outcomeScope(inc) })).filter((x) => x.scope) : [];
+  if (!scoped.length) return out;
+  await db.prepare("CREATE TABLE IF NOT EXISTS outcome_checks (incident_id INTEGER NOT NULL, line TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (incident_id, line))").run();
+  const rows = (await db.prepare("SELECT id, kind, created_at, status, outcome, body FROM items WHERE created_at >= ?1 ORDER BY id DESC LIMIT 600")
+    .bind(Math.max(now - OUTCOME_HOURS * 3600000, Math.min(...scoped.map((x) => Number(x.inc.created_at))) - 30 * 60000)).all()).results || [];
+  const lines = [];
+  for (const r of rows) tsLines(r.kind, String(r.body || "").replace(/^📎[^\n]*\n\n/, "")).forEach((l, i) => {
+    const min = tsMinutes(l.when, r.created_at);
+    if (min == null || /^\(tones were sent/i.test(l.text)) return;
+    lines.push({ key: `${r.id}:${i}`, min, when: l.when, channel: l.channel, label: l.channel.toUpperCase(), radio: l.radio, text: l.text, up: l.text.toUpperCase(), status: r.status });
+  });
+  lines.sort((x, y) => x.min - y.min);
+  const inCounty = (scope, x) => {
+    if (x.label.startsWith(scope.prefix)) return true;
+    if (/^[^/]+ [A-Z]{2} PUBLIC SAFETY\b/.test(x.label)) return false; // another county's own system
+    const tg = (x.label.split(" / ")[1] || "").split(" — ")[0].trim(); // a shared channel (state police) the record lists
+    return tg.length >= 4 && scope.channels.includes(tg);
+  };
+  for (const { inc, scope } of scoped) {
+    const checked = new Set(((await db.prepare("SELECT line FROM outcome_checks WHERE incident_id = ?1").bind(inc.id).all()).results || []).map((r) => r.line));
+    const seen = [], found = [];
+    for (const x of lines) {
+      if (x.min <= scope.from || !inCounty(scope, x)) continue;
+      const k = outcomeKind(scope, x);
+      if (!k) continue;
+      const words = x.up.replace(/\s+/g, " ").trim();
+      if (seen.some((y) => y.words === words && x.min - y.min <= 3)) continue; // the same call on two channels
+      seen.push({ words, min: x.min });
+      if (checked.has(x.key)) continue;
+      found.push({ key: x.key, when: x.when, channel: x.channel, text: x.text.length > 240 ? x.text.slice(0, 239) + "…" : x.text, kind: k.kind, ...(k.tied ? { same_unit: true } : {}), ...(x.status === "done" ? {} : { status: x.status }) });
+    }
+    if (found.length) out.set(inc.id, found.slice(0, OUTCOME_MAX)); // oldest first; the rest come once these are settled
+  }
+  return out;
+}
+async function outcomesChecked(db, now, id, keys) {
+  const list = [...new Set((Array.isArray(keys) ? keys : []).map(String).filter((k) => /^\d+:\d+$/.test(k)))].slice(0, 60);
+  if (!list.length) return 0;
+  await db.prepare("CREATE TABLE IF NOT EXISTS outcome_checks (incident_id INTEGER NOT NULL, line TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (incident_id, line))").run();
+  await db.batch(list.map((k) => db.prepare("INSERT OR IGNORE INTO outcome_checks (incident_id, line, at) VALUES (?1, ?2, ?3)").bind(Number(id), k, now)));
+  return list.length;
+}
+// Refuses to end or time out an incident with outcome lines nobody has settled. A record whose post is gone
+// (discarded, superseded) ends freely.
+async function refuseUnsettled(env, db, now, id, doing) {
+  if (!outcomeOn(env) || id == null) return;
+  const inc = await db.prepare("SELECT id, title, track, created_at FROM incidents WHERE id = ?1 AND status = 'open'").bind(Number(id)).first();
+  if (!inc) return;
+  const pdb = await postsDb(env);
+  const post = await pdb.prepare("SELECT id FROM posts WHERE incident_id = ?1 AND state IN ('draft', 'scheduled', 'publishing', 'published', 'failed') LIMIT 1").bind(inc.id).first();
+  if (!post) return;
+  const left = (await outcomeLines(db, env, now, [inc])).get(inc.id);
+  if (!left) return;
+  throw new Error(`refused: incident ${inc.id} is not ready to ${doing}. These lines from its county may say how it ended and no run has settled them: ${JSON.stringify(left)}. Put the ones that belong to it in the post first, then send every key here, used or ruled out, as outcomes_checked with incident_save {id} or incident_end.`);
+}
 // How far saved radio batches reach (the newest call bundled), so a run knows whether the traffic after an
 // alert is in yet.
 async function batchedThrough(env) {
@@ -3448,6 +3560,8 @@ async function mcpTool(name, a, env) {
       corrections = cr.results || [];
     }
     const rows = fresh.results || [];
+    const outcomes = urgentRun ? new Map() : await outcomeLines(db, env, now, [...(inc.results || []), ...(ended.results || [])]);
+    const unsettled = (id) => (outcomes.has(id) ? { outcome_lines: outcomes.get(id) } : {});
     return {
       now: localTime(now),
       ...(urgentRun ? { run_as: "urgent" } : {}),
@@ -3456,8 +3570,8 @@ async function mcpTool(name, a, env) {
       ...(contextMode(env) === "always" && env.SEEN ? { radio_batched_through: await batchedThrough(env) } : {}),
       more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
-      open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at) })),
-      recently_ended: (ended.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track.length > 1500 ? r.track.slice(-1500) : r.track, started: localTime(r.created_at), ended: localTime(r.ended_at) })),
+      open_incidents: (inc.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track, started: localTime(r.created_at), updated: localTime(r.updated_at), ...unsettled(r.id) })),
+      recently_ended: (ended.results || []).map((r) => ({ id: r.id, title: r.title, post_ref: r.post_ref, track: r.track.length > 1500 ? r.track.slice(-1500) : r.track, started: localTime(r.created_at), ended: localTime(r.ended_at), ...unsettled(r.id) })),
       weather: wx ? { text: wx.text, updated: localTime(wx.updated_at) } : null,
       storm_tracker: storm && storm.text ? { text: storm.text, updated: localTime(storm.updated_at) } : null,
       ...(outages ? { power_outages: { text: outages.text, updated: localTime(outages.updated_at) } } : {}),
@@ -3512,17 +3626,24 @@ async function mcpTool(name, a, env) {
     const title = String(a.title || "").trim().slice(0, 300);
     const track = String(a.track || "").slice(0, 4000);
     const ref = a.post_ref == null ? null : String(a.post_ref).slice(0, 100);
+    if (a.id != null && !title && a.track == null) { // only settling outcome lines: the record stays as it is
+      if (!(await db.prepare("SELECT id FROM incidents WHERE id = ?1").bind(Number(a.id)).first())) throw new Error(`no incident ${a.id}`);
+      return { id: Number(a.id), outcomes_checked: await outcomesChecked(db, now, a.id, a.outcomes_checked) };
+    }
     if (!title) throw new Error("title is required");
     if (a.id != null) {
       const r = await db.prepare("UPDATE incidents SET title = ?1, track = ?2, post_ref = COALESCE(?3, post_ref), updated_at = ?4 WHERE id = ?5 RETURNING id")
         .bind(title, track, ref, now, Number(a.id)).first();
       if (!r) throw new Error(`no incident ${a.id}`);
+      await outcomesChecked(db, now, r.id, a.outcomes_checked);
       return { id: r.id, updated: true };
     }
     const r = await db.prepare("INSERT INTO incidents (created_at, updated_at, title, post_ref, track) VALUES (?1, ?1, ?2, ?3, ?4) RETURNING id").bind(now, title, ref, track).first();
     return { id: r.id, created: true };
   }
   if (name === "incident_end") {
+    await outcomesChecked(db, now, a.id, a.outcomes_checked);
+    await refuseUnsettled(env, db, now, a.id, "end");
     const r = await db.prepare("UPDATE incidents SET status = 'ended', ended_at = ?1, updated_at = ?1, track = CASE WHEN ?2 = '' THEN track ELSE track || char(10) || 'Ended: ' || ?2 END WHERE id = ?3 RETURNING id")
       .bind(now, String(a.note || "").slice(0, 300), Number(a.id)).first();
     if (!r) throw new Error(`no incident ${a.id}`);
@@ -5635,6 +5756,7 @@ async function postTool(name, a, env) {
     const raw = tidyPostText(String(a.text || "").trim(), cur.text);
     const text = cur.state === "published" ? raw : applyFooter(env, raw);
     if (!text) throw new Error("text is required");
+    if (postChange(cur.text, text).kind === "timeout") await refuseUnsettled(env, db, Date.now(), cur.incident_id, "time out");
     let row, mapNote = null, imageNotice = null;
     const mergeImage = (img) => {
       // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
@@ -5934,6 +6056,7 @@ const SETTINGS = [
   stg("NEARBY_ALERTS", "Context", "enum", "Batches list the alerts heard during them", "Default on with Radio context = always: an alert read before the traffic that names its train is read again with that traffic.", { options: ONOFF, advanced: true }),
   stg("SAME_NUMBER", "Context", "enum", "New items list earlier lines with the same house number", "Default on: a clear dispatch an earlier run skipped is read with the garbled page being drafted.", { options: ONOFF, advanced: true }),
   stg("SAME_NUMBER_MINUTES", "Context", "int", "Same house number: minutes to look back", "", { def: "90", min: 10, max: 240, advanced: true }),
+  stg("OUTCOME_LINES", "Context", "enum", "Open incidents list likely outcome lines", "Default on: no injuries, refusals, reopened roads and clearings heard in the county are handed to each run until used or ruled out, and a post can't time out before that.", { options: ONOFF, advanced: true }),
   stg("NEARBY_ALERT_MINUTES", "Context", "int", "Nearby alerts: minutes before a batch's first line", "", { def: "15", min: 1, max: 60, advanced: true }),
   stg("CONTEXT_FIRE_EVERY_MINUTES", "Context", "int", "Wake for batches every (minutes)", "", { def: "30", min: 1, max: 240, advanced: true }),
   stg("CONTEXT_URGENT_FIRE_MINUTES", "Context", "int", "Urgent traffic wakes within (minutes)", "", { def: "2", min: 0, max: 60, advanced: true }),
