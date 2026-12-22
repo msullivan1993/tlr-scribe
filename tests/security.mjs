@@ -96,7 +96,7 @@ assert.equal((await mcp("post_create", { text: C("Beaver, Raleigh County, WV", "
 assert.equal((await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded to a crash on Winchester Avenue."), auto_post_minutes: 5 })).state, "scheduled");
 // 9b. an old incident never auto-posts: a draft from 2 hours ago touched by new traffic stays a draft
 env = { ...base, AUTO_POST: "on" };
-const old = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded."), incident_id: 777 });
+const old = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded."), incident_id: 777, hold: "not_confirmed" });
 sq.prepare("UPDATE posts SET created_at = ? WHERE id = ?").run(Date.now() - 2 * 3600000, old.id);
 const again = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded. UPDATE: cleared."), incident_id: 777, auto_post_minutes: 5 });
 assert.equal(again.state, "draft");
@@ -115,7 +115,7 @@ const ent = await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crew
 assert.equal(ent.state, "scheduled");
 assert.ok(!push.get("priority") || push.get("priority") === "0", push.get("priority"));
 assert.equal(push.get("url"), `https://review.example/review#post-${ent.id}`);
-await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded to a crash with entrapment.").replace("Vehicle Crash", "Vehicle Crash with Entrapment") });
+await mcp("post_create", { text: C("Ashland, Boyd County, KY", "Crews responded to a crash with entrapment.").replace("Vehicle Crash", "Vehicle Crash with Entrapment"), hold: "not_confirmed" });
 assert.equal(push.get("priority"), "1");
 globalThis.fetch = realFetch;
 console.log("security ok");

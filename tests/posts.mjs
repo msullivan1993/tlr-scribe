@@ -80,7 +80,7 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   const envL = { ...env, FB_LINK_COMMENT: "on" };
   const promo = "🎧 Listen to live scanner traffic ➜ scanner.example.com";
   const t = "🔥 Brush Fire · Link Test, Boyd County, KY\nRoute 5 · Nov 26, 2026, 3:00 AM\n\nCrews are responding.\n\nInformation is from live scanner transcriptions and may not be complete or accurate.\n" + promo;
-  const c = await mcp("post_create", { text: t });
+  const c = await mcp("post_create", { text: t, hold: "not_confirmed" });
   fbLog = []; let comment = null;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (u, init = {}) => {
@@ -115,7 +115,7 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   assert.ok(after.includes("(owner fix)") && after.endsWith(promo), after);
   // a failed comment doesn't fail the publish
   globalThis.fetch = async (u, init = {}) => String(u).includes("/comments") ? new Response(JSON.stringify({ error: { message: "no permission" } }), { status: 403 }) : realFetch(u, init);
-  const c2 = await mcp("post_create", { text: t.replace("Link Test", "Link Test Two") });
+  const c2 = await mcp("post_create", { text: t.replace("Link Test", "Link Test Two"), hold: "not_confirmed" });
   const pv2 = await (await W.fetch(new Request("https://x/review/api/post?id=" + c2.id, { headers: { Cookie: "scribe_review=rt", "X-Scribe": "1" } }), envL, {})).json();
   const pub2 = await W.fetch(new Request("https://x/review/api/publish", { method: "POST", headers: { Cookie: "scribe_review=rt", "X-Scribe": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id: c2.id, version: pv2.version, text: pv2.text }) }), envL, {});
   assert.equal(pub2.status, 200);
@@ -196,7 +196,7 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
 {
   const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";
   const t0 = "🔥 Structure Fire · 100 block of Test Street · Ashland, Boyd County, KY · Dec 5, 2026, 1:00 PM\n\nAshland FD is responding." + foot;
-  const c = await mcp("post_create", { text: t0, image: { e: "🔥", l1: "STRUCTURE FIRE", l3: "Ashland, Boyd Co, KY", mode: "block", q: "100 Test Street, Ashland, KY" } });
+  const c = await mcp("post_create", { text: t0, hold: "not_confirmed", image: { e: "🔥", l1: "STRUCTURE FIRE", l3: "Ashland, Boyd Co, KY", mode: "block", q: "100 Test Street, Ashland, KY" } });
   const pv = (await rv("post?id=" + c.id))[1];
   const pub = await rv("publish", { id: c.id, version: pv.version, text: pv.text });
   if (pub[0] !== 200) throw new Error("publish failed " + JSON.stringify(pub));
@@ -229,7 +229,7 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
 {
   const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";
   const mk = async (place) => {
-    const c = await mcp("post_create", { text: `🚗 Vehicle Crash · ${place} · Ashland, Boyd County, KY · Dec 5, 2026, 1:00 PM\n\nAshland FD is responding to a crash.` + foot });
+    const c = await mcp("post_create", { text: `🚗 Vehicle Crash · ${place} · Ashland, Boyd County, KY · Dec 5, 2026, 1:00 PM\n\nAshland FD is responding to a crash.` + foot, hold: "not_confirmed" });
     const pv = (await rv("post?id=" + c.id))[1];
     if ((await rv("publish", { id: c.id, version: pv.version, text: pv.text }))[0] !== 200) throw new Error("publish failed");
     return c.id;
@@ -286,7 +286,7 @@ console.log("off:", (await mcp.call(null, "post_list", {}, { ...env })) && "");
   env.LIVE_EDIT_MAX_PER_HOUR = "20";
   // Published with a map (attached photo): a redrawn image is swapped on Facebook and checked.
   env.IMAGE_BASE = "https://img.example/map.png";
-  const cr = await mcp("post_create", { text: `🚗 Vehicle Crash · 300 block of Third Street · Ashland, Boyd County, KY · Dec 5, 2026, 2:00 PM\n\nAshland FD is responding to a crash.` + foot, image: { e: "🚗", l1: "VEHICLE CRASH", l2: "Third Street", l3: "Ashland, Boyd Co, KY", mode: "pin", lat: "38.47840", lon: "-82.63794" } });
+  const cr = await mcp("post_create", { text: `🚗 Vehicle Crash · 300 block of Third Street · Ashland, Boyd County, KY · Dec 5, 2026, 2:00 PM\n\nAshland FD is responding to a crash.` + foot, hold: "not_confirmed", image: { e: "🚗", l1: "VEHICLE CRASH", l2: "Third Street", l3: "Ashland, Boyd Co, KY", mode: "pin", lat: "38.47840", lon: "-82.63794" } });
   const pv = (await rv("post?id=" + cr.id))[1];
   if ((await rv("publish", { id: cr.id, version: pv.version, text: pv.text }))[0] !== 200) throw new Error("publish with map failed");
   const fbId = sq.prepare("SELECT fb_id FROM posts WHERE id = ?").get(cr.id).fb_id;

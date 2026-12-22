@@ -49,7 +49,7 @@ const pagesOf = (id) => sq.prepare("SELECT page, fb_id, error FROM post_pages WH
 
 // Routing, shown on drafts.
 const ids = {};
-for (const [k, place] of [["boyd", "Ashland, Boyd County, KY"], ["scioto", "Portsmouth, Scioto County, OH"], ["gallia", "Gallipolis, Gallia County, OH"], ["other", "Charleston, Kanawha County, WV"]]) ids[k] = (await mcp("post_create", { text: post(place) })).id;
+for (const [k, place] of [["boyd", "Ashland, Boyd County, KY"], ["scioto", "Portsmouth, Scioto County, OH"], ["gallia", "Gallipolis, Gallia County, OH"], ["other", "Charleston, Kanawha County, WV"]]) ids[k] = (await mcp("post_create", { text: post(place), hold: "not_confirmed" })).id;
 const list = (await rv("list"))[1];
 const dest = Object.fromEntries(list.draft.map((p) => [p.id, p.pages.map((x) => x.page).join("+")]));
 console.log("routing:", dest);
@@ -88,7 +88,7 @@ assert.match(pagesOf(ids.scioto).find((r) => r.page === "SEOH").error, /edited o
 
 // A copy that fails is retried by the cron; the publish itself succeeds.
 failSeoh = true;
-const id5 = (await mcp("post_create", { text: post("Ironton, Lawrence County, OH") })).id;
+const id5 = (await mcp("post_create", { text: post("Ironton, Lawrence County, OH"), hold: "not_confirmed" })).id;
 const res5 = await pub(id5);
 assert.equal(res5[0], 200);
 console.log("failed copy:", pagesOf(id5));
@@ -104,7 +104,7 @@ assert.ok(live.pages.every((x) => x.url));
 
 // A copy whose failure is unsure (a 5xx: Facebook may have posted it) is never retried, so it can't post twice.
 failSeoh = true; failStatus = 500;
-const idU = (await mcp("post_create", { text: post("Ironton, Lawrence County, OH") })).id;
+const idU = (await mcp("post_create", { text: post("Ironton, Lawrence County, OH"), hold: "not_confirmed" })).id;
 assert.equal((await pub(idU))[0], 200);
 failSeoh = false;
 sq.prepare("UPDATE post_pages SET updated_at = 0 WHERE post_id = ?").run(idU);
@@ -122,7 +122,7 @@ console.log("setup page: ok");
 
 // One Page only: no post_pages rows, nothing changes for single-Page instances.
 const one = { ...env, FB_PAGES: "", FB_PAGE_COUNTIES: "" };
-const r1 = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "post_create", arguments: { text: post("Gallipolis, Gallia County, OH") } } }) }), one, {});
+const r1 = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "post_create", arguments: { text: post("Gallipolis, Gallia County, OH"), hold: "not_confirmed" } } }) }), one, {});
 const id6 = JSON.parse((await r1.json()).result.content[0].text).id;
 const p6 = await (await W.fetch(new Request("https://x/review/api/post?id=" + id6, { headers: { Cookie: "scribe_review=rt", "X-Scribe": "1" } }), one, {})).json();
 const r6 = await W.fetch(new Request("https://x/review/api/publish", { method: "POST", headers: { Cookie: "scribe_review=rt", "X-Scribe": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id: id6, version: p6.version, text: p6.text }) }), one, {});

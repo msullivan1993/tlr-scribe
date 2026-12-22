@@ -5109,6 +5109,27 @@ function autoPostHold(env, text, image = null) {
   return null;
 }
 
+// HELD CRASHES AND FIRES (owner 2026-12-22: five crash and fire posts in a week printed a road and were still held as "road
+// not verified"): a crash or fire draft that could auto-post must say why it doesn't (hold), and "location" is refused
+// when the header itself prints a road: a road good enough to print is good enough to auto-post. Returns the
+// refusal, or null. Dry runs, and posts autoPostHold keeps a draft anyway (county, death wording), are not asked.
+const HOLD_REASONS = ["not_confirmed", "location", "sensitive", "category", "unclear"];
+const HOLD_TYPE = /\b(Crash|Rollover|(Pedestrian|Bicyclist|Cyclist) Struck|Fire)\b(?! Alarm)/i;
+const HOLD_ROAD = /\b(road|street|avenue|lane|drive|boulevard|highway|route|parkway|turnpike|pike|court|circle|terrace|trail|bypass)\b|\b(US|KY|WV|SR|CR|TR)[ -]?\d|\bI-\d/i;
+const HOLD_ROAD_NOTE = /\b(roadmatch|sound-?alike|cross road|(road|street|location|intersection)\b.{0,40}\b(unverified|not verified|garbled|misheard|web|unlisted|not listed|not in (the )?file))\b|\b(unverified|garbled|misheard|web)[- ](match|road|street|location)\b/i;
+function draftHoldRefusal(env, text, img, hold, note) {
+  if (String(env.AUTO_POST || "off").toLowerCase() !== "on") return null;
+  const parts = text.split("\n")[0].split(" · ").map((x) => x.trim());
+  if (parts.length < 3 || !HOLD_TYPE.test(parts[0]) || /^dry run/i.test(note) || autoPostHold(env, text, img)) return null;
+  const why = String(hold || "").trim().toLowerCase();
+  if (!HOLD_REASONS.includes(why))
+    return `Nothing was saved. This crash or fire is in a county that may auto-post, so check AUTO-POST: if it meets a condition, send it again with auto_post_minutes; if not, send it again with hold set to one of ${HOLD_REASONS.join(", ")} and the detail in note.`;
+  const loc = parts.length >= 4 ? parts.slice(1, -2).join(" · ") : "";
+  if ((why === "location" || HOLD_ROAD_NOTE.test(note)) && HOLD_ROAD.test(loc))
+    return `Nothing was saved. The road is no reason to hold this post: its header prints "${loc}". If that road is listed or a STRONG roadmatch and the incident meets a condition, send it again with auto_post_minutes. If it is only a POSSIBLE or web match, take the road out of the post, put the candidate in note and send it again with hold "location". If something else holds it, send that as hold.`;
+  return null;
+}
+
 // --- Notifications for D1 posts ---------------------------------------------
 function postLink(env, id) {
   return env.REVIEW_URL ? `${String(env.REVIEW_URL).replace(/\/+$/, "")}/review#post-${id}` : undefined;
@@ -5656,10 +5677,11 @@ const POST_TOOLS = [
   },
   {
     name: "post_create",
-    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
+    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). A crash or fire left a draft in a county that may auto-post needs hold; \"location\" is refused when the header prints a road. text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
-      note: { type: "string", description: "DRY RUN only: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history and shown in the new-draft notice." },
+      hold: { type: "string", enum: HOLD_REASONS, description: "Why a crash or fire is a draft and not an auto-post: not_confirmed = no CONFIRMED condition is met; location = no listed or STRONG road, block, intersection, business or landmark; sensitive = SENSITIVE, SERIOUS (when those stay drafts) or a person struck by a train; category = its category is not auto; unclear = it is doubtful that it happened, or two incidents may be mixed." },
+      note: { type: "string", description: "With hold: the detail, in a few words. DRY RUN: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history." },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" } } },
     } },
   },
@@ -5734,11 +5756,15 @@ async function postTool(name, a, env) {
       else if (now - inc.t > maxAge * 60000) held = `incident is older than ${maxAge} minutes`;
     }
     if (held) scheduled = false;
+    const note = String(a.note || "").trim().slice(0, 300);
+    // Only a draft the scribe chose: one it asked to auto-post already has the Worker's own answer (held).
+    const asked = Number.isFinite(Number(a.auto_post_minutes)) && Number(a.auto_post_minutes) > 0;
+    const refusal = asked ? null : draftHoldRefusal(env, text, img, a.hold, note);
+    if (refusal) throw new Error(refusal);
     const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, 'bot') RETURNING *`)
       .bind(a.incident_id == null ? null : Number(a.incident_id), scheduled ? "scheduled" : "draft", text, img ? JSON.stringify(img) : null, scheduled ? now + mins * 60000 : null, now).first();
-    const note = String(a.note || "").trim().slice(0, 300);
-    await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (note ? ` · ${note}` : ""));
+    await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (!asked && a.hold ? ` · hold: ${String(a.hold).slice(0, 30)}` : "") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
     const noMap = scheduled ? mapHold(env, img) : null;
     const checks = [...headerChecks(text), ...labelChecks(text), ...wordingChecks(text)];

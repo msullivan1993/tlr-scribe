@@ -35,7 +35,7 @@ const cases = [
   ["⚠️ Tree Down · Morgan Township, Scioto County, OH · Nov 30, 2026, 9:15 AM", { e: "⚠️", l1: "TREE DOWN", l3: "Morgan Twp, Scioto Co, OH", mode: "county", q: "Scioto County, OH" }],
 ];
 for (const [h, want] of cases) {
-  const c = await mcp("post_create", { text: h + foot });
+  const c = await mcp("post_create", { text: h + foot, hold: "not_confirmed" });
   const got = img(c.id); delete got.lat; delete got.lon;
   assert.deepEqual(got, want, h);
   assert.match(c.image, /filled by the Worker/);
@@ -44,11 +44,11 @@ for (const [h, want] of cases) {
 const s = await mcp("post_create", { text: "🌩️ Storm Roundup · Boyd County, KY · Nov 30, 2026, 9:00 PM" + foot });
 assert.equal(img(s.id), null);
 // The scribe's own lines win; only the missing ones are filled.
-const p = await mcp("post_create", { text: cases[0][0] + foot, image: { l1: "VEHICLE CRASH", l2: "Possible entrapment", mode: "road", lat: "37.3", lon: "-80.9" } });
+const p = await mcp("post_create", { text: cases[0][0] + foot, hold: "not_confirmed", image: { l1: "VEHICLE CRASH", l2: "Possible entrapment", mode: "road", lat: "37.3", lon: "-80.9" } });
 assert.deepEqual(img(p.id), { e: "🚗", l1: "VEHICLE CRASH", l2: "Possible entrapment", l3: "Kellysville, Mercer Co, WV", mode: "road", lat: "37.3", lon: "-80.9" });
 // A draft created without an image (images off at the time) gets one on its next update.
 sq.prepare("UPDATE posts SET image = NULL WHERE id = ?").run(s.id);
-const d = await mcp("post_create", { text: cases[3][0] + foot });
+const d = await mcp("post_create", { text: cases[3][0] + foot, hold: "not_confirmed" });
 sq.prepare("UPDATE posts SET image = NULL WHERE id = ?").run(d.id);
 await mcp("post_update", { id: d.id, version: 1, text: cases[3][0] + foot + "\nUPDATE 3:10 PM: Crews on scene." });
 assert.equal(img(d.id).q, "Creig Road and WV 152, Wayne, WV");
