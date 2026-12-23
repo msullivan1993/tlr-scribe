@@ -53,6 +53,21 @@ const e = await mcp("post_create", { text: post("Example Area") });
 assert.equal(img(e.id), null);
 const f = await mcp("post_create", { text: post("Mercer County, WV and Raleigh County, WV") });
 assert.equal(img(f.id), null);
+// LIVE: each new call redraws the map without using up text edits; a roundup that gained a call with no new map is told so.
+sq.prepare("UPDATE posts SET state = 'published', fb_id = 'publer:1', published_at = ? WHERE id = ?").run(Date.now() - 1000, a.id);
+sq.prepare("UPDATE post_versions SET at = 0").run();
+Object.assign(env, { PUBLISHER: "publer", PUBLER_KEY: "k", PUBLER_WORKSPACE: "w", PUBLER_ACCOUNTS: "1", LIVE_EDIT_MAX_PER_HOUR: "2" });
+const ver = () => sq.prepare("SELECT version, text FROM posts WHERE id = ?").get(a.id);
+const add = (t, ...b) => t.replace("\n\nInformation", `\n${b.map((x) => `• ${x}: tree down (1:10 PM)`).join("\n")}\n\nInformation`);
+const live = async (text, pts) => mcp("post_update", { id: a.id, version: ver().version, text, ...(pts ? { image: { pts } } : {}) });
+let L = await live(add(ver().text, "Oak Road"), "37.31,-81.25;37.25,-81.20;37.30,-81.22");
+assert.equal(L.checks, undefined); assert.match(L.image, /3 points marked/);
+L = await live(add(ver().text, "Elm Road", "Ash Road"));
+assert.match(L.checks.join(), /not redrawn for the new calls \(Elm Road; Ash Road\)/); // 2 text edits: the redraw between them didn't count
+assert.match(await live(add(ver().text, "Fir Road")), /^ERR error: refused: post \d+ is live and was already edited 2 times/);
+assert.match((await live(ver().text, "37.31,-81.25;37.25,-81.20;37.30,-81.22;37.28,-81.21")).image, /4 points marked/); // the redraw still goes through
+assert.match(await live(ver().text, "37.31,-81.25;37.25,-81.20"), /^ERR error: refused: the image of live post \d+ was already edited 2 times/); // with its own limit
+for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "LIVE_EDIT_MAX_PER_HOUR"]) delete env[k];
 // The review page's preview passes the points on to the image Worker.
 await W.fetch(new Request("https://x/review/api/image?mode=pins&l1=X&pts=" + encodeURIComponent("37.31,-81.25;37.25,-81.20~"), { headers: { Cookie: "scribe_review=rt" } }), env, {});
 assert.equal(drawn[0].get("pts"), "37.310,-81.250;37.250,-81.200~");

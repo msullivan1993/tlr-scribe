@@ -4059,6 +4059,16 @@ function labelChecks(text) {
   const m = WORKING_FIRE_WORDS.exec(body);
   return m ? [`label is "Possible Structure Fire" but the post says "${m[0]}": if crews found fire burning in the building itself (attic, walls, floor, roof, a room), relabel it "Working Structure Fire" now, published posts too; a fire contained to an appliance, stovepipe or chimney flue keeps the label (FIRE LABELS)`] : [];
 }
+// STORM MAP KEPT UP: calls were added to a roundup and its map was not sent again. Advice only.
+function stormMapChecks(env, oldText, newText) {
+  if (!imagesOn(env) || !imagesAttached(env) || !/ · Multiple locations · /i.test(String(newText).split("\n")[0])) return [];
+  const old = new Set(String(oldText).split("\n"));
+  const bullets = (t) => String(t).split("\n").filter((l) => /^\s*•/.test(l));
+  const n = bullets(newText).length - bullets(oldText).length;
+  if (n <= 0) return [];
+  const added = bullets(newText).filter((l) => !old.has(l)).slice(-n).map((l) => l.replace(/^\s*•\s*/, "").split(":")[0].slice(0, 60));
+  return [`the storm map was not redrawn for the new call${n > 1 ? "s" : ""} (${added.join("; ")}): if ${n > 1 ? "any has" : "it has"} a point, send post_update again now with the same text and image pts for EVERY call in the post, also ones earlier runs left off (weather.md, IMAGE)`];
+}
 // A post whose map point is already coordinates (a mile marker, an intersection, a point along a road) is not
 // searched, so the map never named a town for it: ask the image Worker what is at that point instead. Returns a
 // note for the scribe (PLACE RULES 2b), or null when the lookup is not available.
@@ -4482,7 +4492,7 @@ async function changePost(env, id, by, expectVersion, fields, note) {
     }
     if (fields.text != null && fields.text !== cur.text) await savePostVersion(db, cur.id, version, by, next.text, note);
     else if (fields.state && fields.state !== cur.state) await savePostVersion(db, cur.id, version, by, next.text, note || `state: ${cur.state} -> ${fields.state}`);
-    // An image-only change is history too (and counts toward the bot's live-edit limit).
+    // An image-only change is history too (the bot's redraws have their own hourly limit, checkLiveDrift).
     else if (fields.image !== undefined && fields.image !== cur.image) await savePostVersion(db, cur.id, version, by, next.text, note || "image changed");
     return await db.prepare("SELECT * FROM posts WHERE id = ?1").bind(cur.id).first();
   }
@@ -5076,12 +5086,16 @@ function checkLiveTimeout(env, cur, newText, now = Date.now()) {
   if (!(hrs > 0) || postChange(cur.text, newText).kind !== "timeout") return;
   if (now - Number(cur.updated_at || 0) > hrs * 3600000) throw new Error(`refused: post ${cur.id} is live and has been quiet more than ${hrs} hours; do not time it out. Leave it as it is, incident_end its tracking record, and log "timed out (left as is): <first line>".`);
 }
-async function checkLiveDrift(env, db, cur, newText) {
+// REDRAWS are counted apart from text edits, each up to the same number an hour: a storm map that gains a mark with
+// every new call must not use up the edits the calls themselves need. redraw = this change is the image alone.
+const REDRAW_NOTE = "image redrawn";
+async function checkLiveDrift(env, db, cur, newText, redraw = false) {
   const hourAgo = Date.now() - 3600000;
   const maxPerHour = envNum(env, "LIVE_EDIT_MAX_PER_HOUR", 3);
-  const n = await db.prepare("SELECT COUNT(*) AS n FROM post_versions WHERE post_id = ?1 AND by = 'bot' AND at >= ?2 AND at >= ?3")
-    .bind(cur.id, hourAgo, Number(cur.published_at || 0)).first();
+  const n = await db.prepare("SELECT COUNT(*) AS n FROM post_versions WHERE post_id = ?1 AND by = 'bot' AND at >= ?2 AND at >= ?3 AND (COALESCE(note, '') = ?4) = ?5")
+    .bind(cur.id, hourAgo, Number(cur.published_at || 0), REDRAW_NOTE, redraw ? 1 : 0).first();
   if (n && Number(n.n) >= maxPerHour) {
+    if (redraw) throw new Error(`refused: the image of live post ${cur.id} was already edited ${n.n} times by the bot in the last hour (limit ${maxPerHour}). Send it with a later edit, and log "image held for live post ${cur.id}".`);
     throw new Error(`refused: post ${cur.id} is live and was already edited ${n.n} times by the bot in the last hour (limit ${maxPerHour}). Hold this detail for a later edit that changes the picture, and log "held for live post ${cur.id}".`);
   }
   const base = await db.prepare("SELECT text FROM post_versions WHERE post_id = ?1 AND by <> 'bot' ORDER BY version DESC LIMIT 1").bind(cur.id).first();
@@ -5913,8 +5927,8 @@ async function postTool(name, a, env) {
           const newLines = imageLines(img), oldLines = imageLines(row.image);
           const bad = newLines !== oldLines ? contentHold(newLines) : null;
           if (bad) throw new Error(`refused: the new image text for live post ${cur.id} has ${bad}. Leave the image as it is and say so in the run log.`);
-          if (row === cur) await checkLiveDrift(env, db, cur, text);
-          row = await changePost(env, cur.id, "bot", row.version, { image: val }, "image redrawn");
+          if (row === cur) await checkLiveDrift(env, db, cur, text, true);
+          row = await changePost(env, cur.id, "bot", row.version, { image: val }, REDRAW_NOTE);
           mapNote = [note, await swapLivePhoto(env, row)].filter(Boolean).join("; ") || "image redrawn";
           imageNotice = `🖼️ ${mapNote}`;
         }
@@ -5936,7 +5950,7 @@ async function postTool(name, a, env) {
     }
     if (row.text !== cur.text || cur.state !== "published") await notifyPost(env, row, "updated", null, cur.text);
     else if (imageNotice) await notifyPost(env, row, "updated", imageNotice, cur.text);
-    const checks = [...headerChecks(text), ...labelChecks(text), ...wordingChecks(text)];
+    const checks = [...headerChecks(text), ...labelChecks(text), ...wordingChecks(text), ...(a.image && typeof a.image === "object" ? [] : stormMapChecks(env, cur.text, text))];
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_supersede") {
