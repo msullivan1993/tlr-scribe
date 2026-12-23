@@ -3412,6 +3412,8 @@ const OUTCOME_PATTERNS = [
 ];
 const OUTCOME_FIRE = /\bFIRE(?:'?S)? (?:IS |HAS BEEN )?(?:OUT|CONTAINED|KNOCKED DOWN|EXTINGUISHED)\b|\bUNDER CONTROL\b|\bKNOCKED DOWN\b|\bFALSE ALARM\b|\bNOTHING (?:SHOWING|FOUND)\b|\bFOOD ON THE STOVE\b|\bBURNT FOOD\b/;
 const OUTCOME_CRASH = /\b(?:MVA|MVC|WRECK|CRASH|ACCIDENT|AIRBAGS?|RESTRAINED)\b/;
+// What the first unit found, often not what was paged ("one vehicle versus deer" on a two-vehicle page).
+const OUTCOME_SIZE_UP = /\b(?:VERSUS|VS|STRUCK|HIT) (?:A |THE )?DEER\b|\bON SCENE\b.{0,60}\b(?:SINGLE|ONE|TWO|THREE|1|2|3) (?:VEHICLES?|CARS?|PATIENTS?|OCCUPANTS?)\b/;
 const OUTCOME_PATIENT = /\bPATIENTS?\b|\bTRANSPORT\w*\b|\bPAIN\b|\b(?:FE)?MALE\b|\bEN ?ROUTE TO\b/;
 // Only the words of a tied unit count for these: on their own they are every medical call and routine status.
 const OUTCOME_TIED = [["transported", /\bTRANSPORT(?:ING|ED)?\b|\b(?:WITH|HAVE) (?:ONE|TWO|THREE|1|2|3) (?:\w+ )?(?:PATIENTS?|(?:FE)?MALES?)\b/], ["clear", /\bCLEAR(?:ING)?\b|\bRETURNING\b|\bBACK IN (?:SERVICE|QUARTERS)\b|\bAVAILABLE\b/]];
@@ -3441,6 +3443,7 @@ function outcomeKind(scope, x) {
     if (re.test(t)) return { kind, tied };
   }
   if (!scope.crash && OUTCOME_FIRE.test(t)) return { kind: "result", tied };
+  if (scope.crash && OUTCOME_SIZE_UP.test(t)) return { kind: "size_up", tied };
   if (scope.crash && OUTCOME_CRASH.test(t) && OUTCOME_PATIENT.test(t)) return { kind: "patients", tied };
   if (tied) for (const [kind, re] of OUTCOME_TIED) if (re.test(t)) return { kind, tied };
   return null;
