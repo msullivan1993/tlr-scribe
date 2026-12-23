@@ -668,14 +668,14 @@ function camPickerWire(p, busy) {
   }
 }
 
-const MODES = [["pin", "Pin", "Exact address or intersection: a pin at zoom 18."], ["block", "Block", "A home: a soft circle on the block, no pin."], ["road", "Road", "A road or interstate exit: a wider circle."], ["mile", "MM", "Interstate mile marker: wide circle, zoom 14.5."], ["town", "Town", "Town view, no marker."]];
+const MODES = [["pin", "Pin", "Exact address or intersection: a pin at zoom 18."], ["block", "Block", "A home: a soft circle on the block, no pin."], ["road", "Road", "A road or interstate exit: a wider circle."], ["mile", "MM", "Interstate mile marker: wide circle, zoom 14.5."], ["town", "Town", "Town view, no marker."], ["county", "County", "County view, no marker."], ["pins", "Pins", "Storm posts: one map with a mark for each call, from the list of points below."]];
 async function showFix(id) {
   const p = (state.post = await api("post?id=" + id));
   setHeader("Fix details", true, false);
   const lines = String(p.text).split("\n");
   const hd = parseHead(p.text);
   const labelPart = hd.label, placePart = hd.place, locPart = hd.loc, datePart = hd.date;
-  const img = Object.assign({ e: "", l1: "", l2: "", l3: "", mode: "town", q: "", lat: "", lon: "", z: "" }, p.image || {});
+  const img = Object.assign({ e: "", l1: "", l2: "", l3: "", mode: "town", q: "", lat: "", lon: "", z: "", pts: "" }, p.image || {});
   $("#main").innerHTML = `
     <img class="mapimg" id="prev" alt="Map preview" src="${p.image ? imgSrc(p.image) : ""}">
     ${p.state === "published" ? `<div class="box small">This post is live. Text changes go to Facebook when you save. A redrawn image is swapped on Facebook automatically for posts published since automatic swaps began; you'll see whether it was when you save. If it wasn't (older posts), tap <b>Download image</b>, then on Facebook edit the post, remove the old photo and add the new one.</div>
@@ -692,6 +692,7 @@ async function showFix(id) {
     <label>Find this place (address, cross streets or town)<input id="f_q" value="${esc(img.q)}"></label>
     <div class="row"><label>Latitude<input id="f_lat" inputmode="decimal" value="${esc(img.lat)}"></label><label>Longitude<input id="f_lon" inputmode="decimal" value="${esc(img.lon)}"></label></div>
     <div class="small">Latitude and longitude, when filled, win over the search text (used for mile markers).</div>
+    <label id="ptsbox">Storm map points (latitude,longitude; one after another with ";" between, ~ after one = an area)<textarea id="f_pts" rows="3">${esc(img.pts)}</textarea></label>
     <button class="btn" id="lookup">Look up coordinates</button>
     <div id="lookres"></div>
     <label>Zoom (blank = default for the mode)<input id="f_z" inputmode="decimal" value="${esc(img.z)}"></label>
@@ -710,12 +711,13 @@ async function showFix(id) {
     </div>
     <button class="btn primary" id="savefix">Save and redraw</button>`;
   let mode = img.mode;
-  const help = () => ($("#modehelp").textContent = (MODES.find((x) => x[0] === mode) || [, , ""])[2]);
+  const help = () => { $("#modehelp").textContent = (MODES.find((x) => x[0] === mode) || [, , ""])[2]; $("#ptsbox").style.display = mode === "pins" ? "" : "none"; };
   help();
   document.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => { mode = b.dataset.m; document.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b)); help(); }));
   const curImage = () => {
     if (!$("#f_img").checked) return null;
     const o = { e: img.e || (labelPart || "").trim().split(" ")[0], l1: $("#f_l1").value, l2: $("#f_l2").value, l3: $("#f_l3").value, mode, q: $("#f_q").value, lat: $("#f_lat").value, lon: $("#f_lon").value, z: $("#f_z").value };
+    if (mode === "pins") o.pts = $("#f_pts").value;
     // Camera: "off" keeps the map; automatic sends the saved camera back, so the Worker keeps it (and when it was
     // picked) while it is still the right one, and picks again otherwise.
     const camSel = $("#f_cam") ? $("#f_cam").value : null;

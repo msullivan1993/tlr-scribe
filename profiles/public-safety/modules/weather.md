@@ -14,7 +14,7 @@ The 🌩️ STORM tracker:
 - Storm mode starts in a county when the tracker shows at least STORM_THRESHOLD storm calls in that county within 60 minutes, using the threshold for its weather level (5 at level 0, 4 at level 1, 3 at level 2). Neighbouring counties join the same region roundup as soon as they reach their own threshold.
 - Below the threshold, storm calls are handled one by one as usual (FILTER).
 The roundup post (always a private draft first, never AUTO-POST):
-  ⚠️ Storm Damage Calls · Multiple locations · <REGION_NAME from LOCALRULES.md, or the county with STORM_ROUNDUP county> · <date and time storm mode started>
+  ⚠️ Storm Damage Calls · Multiple locations · <AREA> · <date and time storm mode started>
 
   <One or two sentences: crews in which counties are responding to multiple calls for trees and power lines down (or flooding) as the storm moves through. Present tense while active.>
 
@@ -25,9 +25,15 @@ The roundup post (always a private draft first, never AUTO-POST):
   <next county ...>
 
   <footer>
+- AREA is where the calls in the bullets are, never wider: one county = "Mercer County, WV"; two or three = each written out ("Mercer County, WV and Raleigh County, WV"); REGION_NAME from LOCALRULES.md only from four counties up. The Worker picks the Facebook Page from the county names in this line, so a county is never shortened or replaced by the region. When bullets from another county join, widen AREA to match (also when the owner wrote the county in); never change it otherwise.
 - Use 🌊 and "Flooding Calls" instead when most of the calls are water, and "⚠️ Winter Weather Calls" when most are winter road calls (the summary then says crews are responding to slide-offs, stuck vehicles and slick roads as the snow or ice moves through).
 - One bullet per storm call, under its county, newest last, with locations written per LOCATION (blocks, intersections, routes; never a private address or a name). Mark "cleared", "road reopened" or "water receding" as traffic says. Never patient or resident details.
 - ONE post for the whole event: every run that sees new storm traffic edits the same roundup (draft or published, with post_update) by adding or updating bullets and adjusting the summary. No UPDATE log lines: the bullets are the status. Never start a second roundup while one is open.
 - Storm calls that already have their own DRAFT when storm mode starts are folded in: add them as bullets, then post_supersede each such draft {reason: "folded into the storm roundup"}. Storm calls already PUBLISHED stay as they are; add a bullet for them too.
+- IMAGE: one map with a mark for each bullet: {"e": "<header emoji>", "l1": "STORM DAMAGE" (or "FLOODING", "WINTER WEATHER"), "l2": "<what most calls are: Trees and power lines down>", "l3": "<County> Co, <ST>" (two counties "Mercer & Raleigh Co, WV"; more: REGION_NAME), "mode": "pins", "pts": "<lat>,<lon>;<lat>,<lon>;<community>, <County> County, <ST>~"}. No counts on the image: they go out of date.
+  - A point comes only from the county's road file, never a guess: the INTERSECTIONS line when a crossing was given, else the ROAD POINTS line that STARTS with the road's name (grep -E "^Surface Hill Road =" local/roads/<county>-<st>.txt). An interstate or a US or state route with no cross road or mile marker has no one point: leave it out.
+  - Only the community is known ("Bluewell area"): its name with ~ after it ("Bluewell, Mercer County, WV~"). The Worker looks it up and draws a circle, not a pin; the answer's image names any it could not find, which are left off. Never use a road that only shares the community's name.
+  - Fewer than two points: send the plain county map instead, {"mode": "county", "q": "<County> County, <ST>"} with the same lines.
+  - DRAFT: send the image again, with every point, whenever a bullet with a point is added. PUBLISHED: each new image counts as one of the few live edits an hour, so send it only when three or more points are new or another county joins, in the same post_update as the bullets.
 - Ending: when no new storm call has come in for STORM_END_HOURS in any county of the roundup, switch the summary to past tense, add no UPDATE line (it ends silently, like every timeout), and set the tracker status to "ENDED <time>". A storm after that starts a new tracker and roundup.
 - Step 7 notes "STORM: <what changed>" (mode started, bullets added, folded drafts, ended).

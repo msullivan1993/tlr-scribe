@@ -1,0 +1,69 @@
+// Storm roundup images: one map with a mark per call (mode pins, pts), the county map when no points were sent,
+// and the header naming the county the calls are in.
+import assert from "assert";
+import { DatabaseSync } from "node:sqlite";
+import { buildSvg, parsePoints, fitPoints, projectPoint, WIDTH, MAP_HEIGHT } from "../imageworker/src/render.js";
+const W = (await import("./worker.mjs")).default;
+const sq = new DatabaseSync(":memory:");
+function stmt(sql, args = []) { return { bind: (...a) => stmt(sql, a), _sql: sql, _args: args,
+  async first() { const s = sq.prepare(sql); return (/RETURNING|^\s*SELECT/i.test(sql) ? s.get(...args) : (s.run(...args), null)) ?? null; },
+  async all() { return { results: sq.prepare(sql).all(...args) }; }, async run() { sq.prepare(sql).run(...args); return {}; } }; }
+const DB = { prepare: (sql) => stmt(sql), async batch(list) { for (const s of list) sq.prepare(s._sql).run(...s._args); return []; } };
+const SEEN = { async get() { return null; }, async put() {}, async delete() {}, async list() { return { keys: [] }; } };
+let looked = [], drawn = [];
+globalThis.fetch = async (u) => {
+  u = new URL(String(u));
+  if (u.pathname === "/locate") { looked.push(u.searchParams.get("q")); if (/^Green Valley/.test(looked.at(-1))) return Response.json({ found: true, lat: 37.309, lon: -81.143, mode: "town" }); if (/^Nowhere/.test(looked.at(-1))) return Response.json({ found: false, area_only: true, lat: 37.4, lon: -81.1, mode: "county" }); return Response.json({ found: true, lat: 37.4, lon: -81.1, name: "Mercer County", source: "Mapbox", mode: "county", county: "Mercer County, WV", checked: true }); }
+  if (u.pathname === "/map.png") { drawn.push(u.searchParams); return new Response("png", { headers: { "Content-Type": "image/png" } }); }
+  return new Response("{}");
+};
+const env = { DB, SEEN, AUTO_POST: "on", MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png" };
+const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); const t = j.result.content[0].text; return j.result.isError ? "ERR " + t : JSON.parse(t); };
+const img = (id) => JSON.parse(sq.prepare("SELECT image FROM posts WHERE id = ?").get(id).image || "null");
+const post = (area) => `⚠️ Storm Damage Calls · Multiple locations · ${area} · Dec 23, 2026, 1:30 PM\n\nCrews are responding to multiple calls for trees down.\n\nInformation is from live scanner transcriptions and may not be complete or accurate.`;
+const lines = { e: "⚠️", l1: "STORM DAMAGE", l2: "Trees and power lines down", l3: "Mercer Co, WV" };
+
+// Points are kept, rounded, never looked up; a repeated or impossible one is dropped.
+const a = await mcp("post_create", { text: post("Mercer County, WV"), image: { ...lines, mode: "pins", pts: "37.31451,-81.25812~; 37.25593,-81.20044;37.25593,-81.20044;999,1;nonsense" } });
+assert.deepEqual(img(a.id), { ...lines, mode: "pins", pts: "37.315,-81.258~;37.256,-81.200" });
+assert.match(a.image, /2 points marked$/);
+assert.equal(looked.length, 0);
+assert.equal(a.checks, undefined); // "place has no town" is not a slip on a roundup
+// More than 200 characters of points survive (other image fields are cut there).
+const many = Array.from({ length: 30 }, (_, i) => `37.${300 + i},-81.${200 + i}`).join(";");
+const b = await mcp("post_update", { id: a.id, version: 1, text: post("Mercer County, WV"), image: { pts: many } });
+assert.equal(img(a.id).pts.split(";").length, 30); assert.equal(img(a.id).l2, lines.l2);
+// A point far from the rest is pointed out.
+const far = await mcp("post_update", { id: a.id, version: b.version, text: post("Mercer County, WV"), image: { pts: "37.31,-81.25;37.25,-81.20;39.31,-81.25" } });
+assert.match(far.image, /WARNING: 39\.310,-81\.250/);
+// Communities by name are looked up in their county; one not found is left off and named; none left = the county map.
+const g = await mcp("post_create", { text: post("Mercer County, WV"), image: { ...lines, mode: "pins", pts: "37.256,-81.200;Green Valley, Mercer County, WV~;Nowhere, Mercer County, WV~" } });
+assert.equal(img(g.id).pts, "37.256,-81.200;37.309,-81.143~"); assert.match(g.image, /2 points marked; not found, left off the map: Nowhere/);
+const h = await mcp("post_create", { text: post("Mercer County, WV"), image: { ...lines, pts: "Nowhere, Mercer County, WV~" } });
+assert.deepEqual(img(h.id), { ...lines, mode: "county" }); assert.match(h.image, /no points/);
+// The county map in place of the points, and back again.
+const c = await mcp("post_update", { id: a.id, version: far.version, text: post("Mercer County, WV"), image: { mode: "county", q: "Mercer County, WV" } });
+assert.equal(img(a.id).pts, undefined); assert.equal(img(a.id).mode, "county"); assert.equal(img(a.id).lat, "37.40000");
+await mcp("post_update", { id: a.id, version: c.version, text: post("Mercer County, WV"), image: { pts: "37.31,-81.25;37.25,-81.20" } });
+assert.deepEqual(img(a.id), { ...lines, mode: "pins", pts: "37.310,-81.250;37.250,-81.200" });
+// No image sent: one county gets its map; a region has no one place, so it gets none.
+const d = await mcp("post_create", { text: post("Mercer County, WV") });
+assert.deepEqual(img(d.id), { e: "⚠️", l1: "STORM DAMAGE", l2: "Multiple locations", l3: "Mercer Co, WV", mode: "county", q: "Mercer County, WV", lat: "37.40000", lon: "-81.10000" });
+const e = await mcp("post_create", { text: post("Example Area") });
+assert.equal(img(e.id), null);
+const f = await mcp("post_create", { text: post("Mercer County, WV and Raleigh County, WV") });
+assert.equal(img(f.id), null);
+// The review page's preview passes the points on to the image Worker.
+await W.fetch(new Request("https://x/review/api/image?mode=pins&l1=X&pts=" + encodeURIComponent("37.31,-81.25;37.25,-81.20~"), { headers: { Cookie: "scribe_review=rt" } }), env, {});
+assert.equal(drawn[0].get("pts"), "37.310,-81.250;37.250,-81.200~");
+
+// Drawing: every mark is inside the map, however spread out, and the view never gets closer than 11.5.
+for (const pts of ["37.31451,-81.25812~;37.25593,-81.20044;37.30493,-81.24257;37.33272,-81.2252;37.34031,-81.1355~", "37.3,-81.2", "37.3,-81.2;39.1,-83.4;38.4,-82.6", "37.2,-81.2;37.9,-81.21"]) {
+  const list = parsePoints(pts), v = fitPoints(list);
+  assert.ok(v.zoom <= 11.5);
+  for (const p of list) { const { x, y } = projectPoint(p, v, v.zoom); assert.ok(x >= 100 && x <= WIDTH - 100 && y >= 120 && y <= MAP_HEIGHT - 70, `${pts}: ${x},${y}`); }
+  const svg = buildSvg({ line1: "a", line2: "b", line3: "c", accent: "f2c94c", points: { list, center: v, zoom: v.zoom } });
+  assert.equal((svg.match(/<g transform/g) || []).length, list.filter((p) => !p.area).length);
+}
+assert.ok(!buildSvg({ line1: "a", accent: "f2c94c" }).includes("<g transform"));
+console.log("stormmap ok");

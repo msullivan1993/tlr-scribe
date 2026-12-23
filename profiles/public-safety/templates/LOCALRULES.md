@@ -5,7 +5,7 @@ RULES.md (profiles/public-safety/RULES.md) is the shared rulebook, the same for 
 PAGE
 - PROFILE: public-safety
 - PAGE_NAME: Example Scanner Page
-- REGION_NAME: Example Area   (used in storm roundup headers)
+- REGION_NAME: Example Area   (used in the header of a storm roundup that covers four or more counties)
 - SITE_ADDRESS: scanner.example.com   (written exactly like this in posts: never with https://, http:// or www.)
 - FOOTER (two lines, copied character for character at the end of every post):
   Information is summarized from live scanner radio transcriptions and may not be complete or accurate. This post may be updated automatically as new information comes in.

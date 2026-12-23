@@ -4,6 +4,8 @@
 //              (or &lat=..&lon=.. instead of q); optional &z=17 to set the zoom
 //              &map=off draws only the text and logo (a 1.91:1 banner, no map) (no geocoding, no Mapbox call); the main Worker
 //              adds it to every image while its IMAGE_MAP variable is "off".
+//              &mode=pins&pts=<lat>,<lon>;<lat>,<lon>~;... one map with a mark for each call of a storm roundup (~ = an area, drawn as
+//              a circle); with no usable point, the county or town of q or l3
 //              &cam=<https URL of a traffic camera JPG>&camc=ODOT&camn=<camera's place>: the camera's picture in the map's place (hosts in
 //              CAMERA_HOSTS, default itscameras.dot.state.oh.us; the map when it fails); the main Worker adds it (CAMERA_IMAGES).
 //              POST with &camf=1 (signed only): the body is a grabbed camera frame (JPEG/PNG) drawn in the map's place.
@@ -23,7 +25,7 @@ import interReg from "../fonts/Inter_400Regular.ttf";
 // Your logo, drawn in the bottom-right of the text band: replace logo.png with a PNG (transparent background,
 // square, about 600x600 px). The 1x1 placeholder in the repo means no logo.
 import logoPng from "../logo.png";
-import { buildSvg, mapboxStaticUrl, accentFor, toBase64, MAP_HEIGHT, TALL_MAP_HEIGHT } from "./render.js";
+import { buildSvg, mapboxStaticUrl, parsePoints, fitPoints, accentFor, toBase64, MAP_HEIGHT, TALL_MAP_HEIGHT } from "./render.js";
 
 let wasmReady = null;
 const LOGO_B64 = logoPng && logoPng.byteLength > 200 ? toBase64(logoPng) : null;
@@ -371,6 +373,19 @@ export default {
     let found = "";
     const noMap = String(p.get("map") || "").toLowerCase() === "off";
     const tall = String(p.get("shape") || "").toLowerCase() === "tall";
+    // A storm roundup's pins: the view is fitted to them, nothing is looked up.
+    let points = null;
+    if (p.has("pts") && !noMap) {
+      const list = parsePoints(p.get("pts"));
+      if (list.length) {
+        const z = p.has("z") ? parseFloat(p.get("z")) : NaN;
+        const view = fitPoints(list, tall ? TALL_MAP_HEIGHT : MAP_HEIGHT);
+        if (Number.isFinite(z)) view.zoom = Math.max(0, Math.min(20, z));
+        points = { list, center: view, zoom: view.zoom };
+        ({ lon, lat } = view);
+        mode = "pins";
+      } else mode = "county";
+    }
     try {
       if (!noMap && !(isFinite(lon) && isFinite(lat))) {
         const q = (p.get("q") || p.get("l3") || "").trim();
@@ -416,11 +431,11 @@ export default {
       }
       let mapB64 = null;
       if (!noMap && !camera) {
-        const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: p.has("z") ? parseFloat(p.get("z")) : undefined, height: tall ? TALL_MAP_HEIGHT : MAP_HEIGHT }), { signal: AbortSignal.timeout(20000) });
+        const mapRes = await fetch(mapboxStaticUrl({ lon, lat, mode, accent, token: env.MAPBOX_TOKEN, zoom: points ? points.zoom : p.has("z") ? parseFloat(p.get("z")) : undefined, height: tall ? TALL_MAP_HEIGHT : MAP_HEIGHT }), { signal: AbortSignal.timeout(20000) });
         if (!mapRes.ok) return new Response(`map ${mapRes.status}\n`, { status: 502 });
         mapB64 = toBase64(await mapRes.arrayBuffer());
       }
-      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64, noMap, tall, camera });
+      const svg = buildSvg({ line1: p.get("l1"), line2: p.get("l2"), line3: p.get("l3"), accent, mapPngBase64: mapB64, logoPngBase64: LOGO_B64, noMap, tall, camera, points });
       if (!wasmReady) wasmReady = initWasm(resvgWasm);
       await wasmReady;
       const png = new Resvg(svg, {

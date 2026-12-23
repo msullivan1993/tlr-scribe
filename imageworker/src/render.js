@@ -49,7 +49,8 @@ function fitSize(text, base, min, maxWidth, avgEm) {
 // camera: { b64, mime, credit } draws a traffic camera's picture in the map's place: the whole picture (its own
 // name, time and DOT logo stay in view, never cropped off) on a dark background, with a one-line note at the bottom
 // left: "<credit> camera: <its place> · Incident may not be in view".
-export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false, tall = false, camera = null }) {
+// points: { list, center, zoom } (mode=pins) draws a pin or an area circle for each point over the map.
+export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBase64, noMap = false, tall = false, camera = null, points = null }) {
   const a = "#" + String(accent || ACCENTS["⚠️"]).replace(/^#/, "");
   const l1 = String(line1 || "").toUpperCase();
   if (tall && noMap) return buildCard({ l1, line2, line3, a, logoPngBase64 });
@@ -83,11 +84,63 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">
   <rect width="${WIDTH}" height="${HEIGHT}" fill="#0f1114"/>
   ${map}
+  ${points && !(camera && camera.b64) ? pointsBlock(points, a, MAP_HEIGHT) : ""}
   <rect x="0" y="${bandTop}" width="${WIDTH}" height="${HEIGHT - bandTop}" fill="#0f1114"/>
   <rect x="0" y="${bandTop}" width="${WIDTH}" height="12" fill="${a}"/>
   ${textBlock}
   ${logo}
 </svg>`;
+}
+
+// STORM MAP (mode=pins): one map for a roundup of many calls. pts = "lat,lon;lat,lon~;...": a pin for each call, or with
+// a trailing ~ a soft circle for a call known only by its community or area. The Worker draws the marks itself, over a
+// plain Mapbox map, so they stay large enough to read in a phone feed.
+export const MAX_POINTS = 40;
+export function parsePoints(v) {
+  const out = [], seen = new Set();
+  for (const raw of String(v || "").split(";")) {
+    const m = raw.trim().match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*(~?)$/);
+    if (!m) continue;
+    const lat = Number(m[1]), lon = Number(m[2]), key = `${lat},${lon}`;
+    if (Math.abs(lat) > 85 || Math.abs(lon) > 180 || (!lat && !lon) || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ lat, lon, area: m[3] === "~" });
+    if (out.length >= MAX_POINTS) break;
+  }
+  return out;
+}
+// Web Mercator, as Mapbox static maps use it: the whole world is 512 px wide at zoom 0.
+const mercX = (lon) => (lon + 180) / 360;
+const mercY = (lat) => 0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI);
+const mercLat = (y) => (Math.atan(Math.exp((0.5 - y) * 2 * Math.PI)) * 360) / Math.PI - 90;
+// Room kept around the marks: a pin stands above its point, and the map's attribution runs along the bottom.
+const FIT = { side: 110, top: 130, bottom: 80 };
+// The view that shows every point. Never closer than zoom 11.5 (about 15 miles across): the map says where in the
+// county the calls are, not which house.
+export function fitPoints(list, height = MAP_HEIGHT, maxZoom = 11.5) {
+  const xs = list.map((p) => mercX(p.lon)), ys = list.map((p) => mercY(p.lat));
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const zx = Math.log2((WIDTH - 2 * FIT.side) / (512 * Math.max(x1 - x0, 1e-9)));
+  const zy = Math.log2((height - FIT.top - FIT.bottom) / (512 * Math.max(y1 - y0, 1e-9)));
+  const zoom = Math.floor(Math.max(0, Math.min(maxZoom, zx, zy)) * 100) / 100;
+  // The marks sit a little low in the view, since the room above them is larger than the room below.
+  const cy = (y0 + y1) / 2 - (FIT.top - FIT.bottom) / 2 / (512 * 2 ** zoom);
+  return { lon: +(((x0 + x1) / 2) * 360 - 180).toFixed(5), lat: +mercLat(cy).toFixed(5), zoom };
+}
+export function projectPoint(p, center, zoom, height = MAP_HEIGHT) {
+  const s = 512 * 2 ** zoom;
+  return { x: WIDTH / 2 + (mercX(p.lon) - mercX(center.lon)) * s, y: height / 2 + (mercY(p.lat) - mercY(center.lat)) * s };
+}
+function pointsBlock({ list, center, zoom }, a, height) {
+  const at = list.map((p) => ({ ...p, ...projectPoint(p, center, zoom, height) }));
+  // About a mile around the community's point, and never too small to see.
+  const r = (p) => Math.max(38, (1600 / (40075017 * Math.cos((p.lat * Math.PI) / 180))) * 512 * 2 ** zoom);
+  const areas = at.filter((p) => p.area).map((p) =>
+    `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r(p).toFixed(1)}" fill="${a}" fill-opacity="0.28" stroke="${a}" stroke-width="4" stroke-opacity="0.9"/>`);
+  // North to south, so a pin in front never hides the tip of the one behind it.
+  const pins = at.filter((p) => !p.area).sort((p, q) => p.y - q.y).map((p) =>
+    `<g transform="translate(${p.x.toFixed(1)} ${p.y.toFixed(1)})"><path d="M0 0C-6 -16 -24 -28 -24 -46A24 24 0 1 1 24 -46C24 -28 6 -16 0 0Z" fill="${a}" stroke="#0f1114" stroke-width="4"/><circle cx="0" cy="-46" r="9" fill="#0f1114"/></g>`);
+  return [...areas, ...pins].join("\n  ");
 }
 
 function cameraBlock({ b64, mime, credit, where }, h) {
