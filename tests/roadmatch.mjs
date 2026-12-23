@@ -15,6 +15,7 @@ writeFileSync(join(dir, "local", "roads", "test-wv.txt"), [
   "# test roads", "## ROADS", "Sue Terrace", "Shaw Street", "Okera Road", "Main Street", "Sea Lane", "See Lane",
   "Nauvoo-Pond Creek Road", "Pine Creek Road", "Knapp Road", "Concord Drive", "Poplar Street",
   "Fernville-Tolby Road", "Hollins Creek", "Upper Hollins Creek", "Upper Pine Creek",
+  "Elsdon Fork Road", "Elsdon Avenue", "Lick Fork Road", "Tarver Creek Road", "Tarfer Creek Road",
   "## ROUTE NUMBERS", "WV 2", "## INTERSECTIONS", "Okera Road & WV 2 = 38.1,-82.1",
   "Fernville-Tolby Road & Hollins Creek = 38.2,-82.2", "Hollins Creek & Upper Hollins Creek = 38.3,-82.3",
 ].join("\n") + "\n");
@@ -54,6 +55,13 @@ try {
   // An upper road with no link to the other road is never made to meet it.
   r = run("TREE DOWN FERNVILLE ROAD AND UPPER PINE CREEK ROAD");
   assert.doesNotMatch(r, /upper or lower stretch/, r);
+  // 2026-12-23 Elkhorn City: "1217 ELLSWICK FORK ROAD" = Elswick Fork Road (0.99), kept POSSIBLE by Elswick Avenue.
+  r = run("HOUSE FIRE AT 1217 ELLSDON FORK ROAD REPEAT 1217 ELLSDON FORK ROAD");
+  assert.match(r, /-> Elsdon Fork Road .*STRONG  \(same sound\)/, r);
+  assert.doesNotMatch(r, /-> Elsdon Avenue .*STRONG/, r);
+  // Two listed creek roads share the sound: still not "same sound".
+  r = run("HOUSE FIRE AT 1217 TARRVER CREEK ROAD");
+  assert.doesNotMatch(r, /same sound/, r);
   console.log("roadmatch ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

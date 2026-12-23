@@ -295,7 +295,7 @@ def _meets(name, crossing, cross, route_of):
     return out
 
 
-def _score(heard, suf, crossing, has_cross_word, roads, cross, route_of):
+def _score(heard, suf, crossing, has_cross_word, roads, cross, route_of, after=None):
     scored = []
     for name, core, csuf in roads:
         sc = similarity(heard, core)
@@ -323,6 +323,15 @@ def _score(heard, suf, crossing, has_cross_word, roads, cross, route_of):
         same = [n for n, c, cs in roads if cs == suf and skeleton(unsilent(c).replace(" ", "")) == key]
         if len(same) == 1 and same[0] == scored[0][1] and scored[0][0] >= 0.86:
             scored[0][2].append("same sound")
+        # The heard road word can be part of the name (2026-12-23, Elkhorn City house fire: "1217 ELLSWICK FORK
+        # ROAD" = Elswick Fork Road scored 0.99, but Elswick Avenue, matched on "ELLSWICK" alone, kept it POSSIBLE):
+        # when the full words said share a sound key with exactly one listed name, only the spelling differs.
+        elif scored[0][0] >= 0.86 and not scored[0][2].count("same sound"):
+            full = skeleton(unsilent(f"{heard} {suf}").replace(" ", ""))
+            same = [n for n, c, cs in roads if SUFFIX.get(c.split()[-1]) == suf and (not after or cs == after)
+                    and skeleton(unsilent(c).replace(" ", "")) == full]
+            if len(same) == 1 and same[0] == scored[0][1]:
+                scored[0][2].append("same sound")
     return scored
 
 
@@ -345,11 +354,13 @@ def match(slug, text, top=3):
             if core != heard and re.search(r"\b" + re.escape(core) + r"\b", ctx):
                 crossing.add(name.upper())
         has_cross_word = bool(set(toks[max(0, start - 8):start + 10]) & CROSS_WORDS)
-        found.append([heard, suf, start, anchor, crossing, has_cross_word, None])
+        # the road word right after ("ELLSWICK FORK" + ROAD), if any
+        after = SUFFIX.get(toks[anchor + 1]) if suf and anchor + 1 < len(toks) else None
+        found.append([heard, suf, start, anchor, crossing, has_cross_word, None, after])
     # pass 1: each phrase on its own; pass 2: two misheard roads named together ("BELFONT ROAD AND
     # GREENBOW BOULEVARD") cross-check each other through their best candidates
     for f in found:
-        f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of)
+        f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of, f[7])
     # twice: a road that only turns STRONG in the first cross-check ("CENTERVILLE ROAD" -> Centerville-Prichard
     # Road, through Gragston Creek) is then offered back to the road it was named with
     for _ in range(2):
@@ -358,9 +369,9 @@ def match(slug, text, top=3):
             extra = {name for st, name in tops if st != f[2] and abs(st - f[2]) <= 10}
             if extra - f[4]:
                 f[4] = f[4] | extra
-                f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of)
+                f[6] = _score(f[0], f[1], f[4], f[5], roads, cross, route_of, f[7])
     by_anchor = {}
-    for heard, suf, start, anchor, crossing, has_cross_word, scored in found:
+    for heard, suf, start, anchor, crossing, has_cross_word, scored, _after in found:
         best = scored[:top]
         lines = []
         for k, (sc, name, why) in enumerate(best):
