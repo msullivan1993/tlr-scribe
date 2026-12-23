@@ -113,6 +113,36 @@ const s6 = pagesOf(idU).find((r) => r.page === "SEOH");
 assert.ok(!s6.fb_id && /check the Page/.test(s6.error), "unsure copy not retried: " + JSON.stringify(s6));
 failStatus = 400;
 
+// STORM ROUNDUPS go by the county lines above the bullets too, so a region name in the first line loses no Page.
+const storm = (area, ...counties) => `⚠️ Storm Damage Calls · Multiple locations · ${area} · Dec 23, 2026, 1:30 PM\n\nCrews are responding to trees down, some near Gallia County, OH.\n\n${counties.map((c) => `${c}\n• Main Street: tree down (1:10 PM)`).join("\n\n")}` + FOOT;
+const goes = async (text) => { const { id } = await mcp("post_create", { text }); return [id, (await rv("post?id=" + id))[1].pages.map((x) => x.page).join("+")]; };
+assert.equal((await goes(storm("Example Area", "Boyd County, KY", "Greenup County, KY", "Carter County, KY", "Gallia County, OH")))[1], "Tri-State+Southeast Ohio");
+assert.equal((await goes(storm("Example Area", "Boyd County, KY")))[1], "Tri-State"); // a county in a sentence doesn't count
+assert.equal((await goes(storm("Gallia County, OH", "Gallia County, OH")))[1], "Southeast Ohio");
+
+// POST TO ANOTHER PAGE: a live post is put on a Page it isn't on; later updates reach it; it can't go there twice.
+const idP = ids.boyd, open = async (id) => (await rv("post?id=" + id))[1];
+let o = await open(idP);
+assert.deepEqual(o.other_pages, [{ key: "SEOH", title: "Southeast Ohio" }]);
+assert.equal((await rv("topage", { id: idP, version: o.version - 1, page: "SEOH" }))[0], 409); // stale screen
+failSeoh = true;
+const bad = await rv("topage", { id: idP, version: o.version, page: "SEOH" });
+assert.equal(bad[0], 409); assert.match(bad[1].error, /Not posted on Southeast Ohio/);
+failSeoh = false;
+sq.prepare("UPDATE post_pages SET updated_at = 0 WHERE post_id = ? AND page = 'SEOH'").run(idP);
+await cron();
+assert.ok(!pagesOf(idP).find((r) => r.page === "SEOH").fb_id, "the cron leaves a hand-posted copy to the owner");
+const sent = () => fbLog.filter((l) => /^POST SEOHPAGE\/(feed|photos)/.test(l)).length, before = sent();
+const two = await Promise.all([rv("topage", { id: idP, version: o.version, page: "SEOH" }), rv("topage", { id: idP, version: o.version, page: "SEOH" })]);
+assert.deepEqual(two.map((r) => r[0]).sort(), [200, 409]); assert.equal(sent(), before + 1);
+o = await open(idP);
+assert.deepEqual(o.other_pages, []); assert.equal(o.pages.length, 2); assert.ok(o.pages.every((x) => x.url && !x.error));
+await upd(idP, "Fire is out.");
+assert.ok(pagesOf(idP).every((r) => fbText[r.fb_id].includes("Fire is out")));
+const dr = await mcp("post_create", { text: post("Ashland, Boyd County, KY"), hold: "not_confirmed" });
+assert.deepEqual((await open(dr.id)).other_pages, []); // drafts have no button
+assert.equal((await rv("topage", { id: dr.id, version: 1, page: "SEOH" }))[0], 400);
+
 // The setup page checks each extra Page with its own token.
 const setup = async (e) => (await W.fetch(new Request("https://x/review/setup", { headers: { Cookie: "scribe_review=rt" } }), e, {})).text();
 const html = await setup(env);
@@ -129,6 +159,6 @@ const r6 = await W.fetch(new Request("https://x/review/api/publish", { method: "
 assert.equal(r6.status, 200);
 assert.match(fbOf(id6), /^MAINPAGE_/);
 assert.equal(pagesOf(id6).length, 0);
-assert.equal(p6.pages, null);
+assert.equal(p6.pages, null); assert.deepEqual(p6.other_pages, []);
 console.log("single page: ok");
 console.log("pages: all checks passed");

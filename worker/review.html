@@ -558,6 +558,7 @@ async function showPost(id, quiet) {
       <span class="chip">${esc(p.state)}</span><span class="chip">Updated ${esc(p.updated)} by ${esc(p.last_by)}</span>
       ${pagesChips(p)}
       ${p.error ? `<span class="chip" style="color:var(--red)">${esc(p.error)}</span>` : ""}</div>
+    ${(p.other_pages || []).map((x) => `<button class="btn" data-topage="${esc(x.key)}">Post to ${esc(x.title)}</button>`).join("")}
     <a class="btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="#post-${p.id}/fix">${p.state === "published" ? "Fix location &amp; redraw image" : "Fix location, label &amp; image"}</a>
     <label for="txt">Post text${editable ? " · tap to edit" : ""}</label>
     <textarea id="txt" ${editable ? "" : "readonly"}>${esc(p.text)}</textarea>
@@ -584,6 +585,15 @@ async function showPost(id, quiet) {
     try { const r = await api("publish", { id: p.id, version: p.version, text: txt() }); toast("Published"); location.hash = "#post-" + r.id; await showPost(r.id); }
     catch (e) { toast(e.message, 8000); busy(false); }
   };
+  document.querySelectorAll("[data-topage]").forEach((b) => (b.onclick = async () => {
+    const x = p.other_pages.find((y) => y.key === b.dataset.topage);
+    if (txt() !== p.text) { toast("Save or undo your text changes first.", 6000); return; }
+    const bad = (p.pages || []).find((y) => y.page === x.title && y.error && !y.posted);
+    if (!confirm(`${bad ? `The last try failed (${bad.error}). Check that ${x.title} doesn't have this post already.\n\n` : ""}Post this on ${x.title} now? It goes out as it reads here, and later updates reach it too.`)) return;
+    busy(true);
+    try { const r = await api("topage", { id: p.id, version: p.version, page: x.key }); toast("Posted on " + r.page); state.post = null; await showPost(p.id); }
+    catch (e) { toast(e.message, 9000); busy(false); }
+  }));
   if ($("#discard")) $("#discard").onclick = async () => { if (!confirm("Discard this draft?")) return; busy(true); try { await api("discard", { id: p.id }); toast("Discarded"); location.hash = ""; } catch (e) { toast(e.message, 6000); busy(false); } };
   const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast("Copied"); } catch { toast("Copy failed; long-press the text instead"); } };
   if ($("#xcopy")) $("#xcopy").onclick = () => copy(xText(p.text));
