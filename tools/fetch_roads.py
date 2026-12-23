@@ -24,6 +24,8 @@ so they are never lost. One per line:
   place: Hurricane Branch     (a community the map is missing)
   addr: 1301 Madison Avenue = Madison Manor Apartments (apartments)   (a named business or complex)
   exit: I 64 191 = US 23; Catlettsburg                                 (an interstate exit the map is missing)
+  cross: County Road 775 & Irene Road = 38.44318,-82.37643             (where two roads meet; names A-Z)
+  point: County Road 775 = 38.44451,-82.37633                          (a spot on a road, for map images)
   # comments are ignored
 
 Uses only the Python standard library (the faster --pbf mode needs: py -m pip install osmium shapely).
@@ -549,7 +551,9 @@ def exit_num(n):
     return int(m.group(1)) if m else -1
 
 
-def merge_manual(path, st, roads, refs, places, pairs, pois, exits=None):
+def merge_manual(path, st, roads, refs, places, pairs, pois, exits=None, geo=None):
+    """Add the owner's own lines to the lists. "cross: A & B = lat,lon" adds an INTERSECTIONS line and
+    "point: Road = lat,lon" a ROAD POINTS line (2026-12-23: a county road the map lacks under its number)."""
     if not path.exists():
         return 0
     n = 0
@@ -566,6 +570,12 @@ def merge_manual(path, st, roads, refs, places, pairs, pois, exits=None):
             m = re.match(r"(I\s*\d+)\s+(\w+)\s*(?:=\s*(.*))?$", line.split(":", 1)[1].strip(), re.I)
             if m:
                 exits[re.sub(r"\s+", " ", m.group(1).upper().replace("I", "I ", 1)).strip()][m.group(2).upper()] = (m.group(3) or "").strip()
+        elif re.match(r"(cross|point):", line, re.I):
+            kind, entry = (x.strip() for x in line.split(":", 1))
+            if geo is not None:
+                lines = geo[0 if kind.lower() == "point" else 1]
+                if entry not in lines:
+                    lines.append(entry)
         elif "=" in line:
             name, route = (x.strip() for x in line.split("=", 1))
             for r in norm_ref(route, st) or {route.upper()}:
@@ -703,7 +713,7 @@ def main():
         slug = f"{county.lower().replace(' ', '-')}-{st.lower()}"
         path = outdir / f"{slug}.txt"
         print(f"{county} County, {st} ...", flush=True)
-        geo = None
+        geo = ([], [])
         shapes = None
         if manual_only or exits_only or geo_only:
             if not path.exists():
@@ -760,7 +770,7 @@ def main():
                 print(f"  FAILED: no roads returned for FIPS {fips}")
                 failed.append(f"{county}:{st}")
                 continue
-        m = merge_manual(manual_dir / f"{slug}.txt", st, roads, refs, places, pairs, pois, exits)
+        m = merge_manual(manual_dir / f"{slug}.txt", st, roads, refs, places, pairs, pois, exits, geo)
         write(path, county, st, roads, refs, places, pairs, pois, exits, point_text, geo)
         if shapes:
             write_shapes(outdir / "shapes" / f"{slug}.txt", county, st, shapes)
