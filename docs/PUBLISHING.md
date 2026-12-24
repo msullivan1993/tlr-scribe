@@ -39,7 +39,7 @@ The Worker publishes what you approve on the review page, and the scheduled auto
 - **Instagram:** needs an image on every post, and links aren't clickable. Leave it out unless every post has a map image.
 
 ## More than one Facebook Page
-One Worker can publish to several Pages of the same Meta app, choosing the Page by the county in the post's first line. Facebook only (not Publer). A storm roundup also goes by the county lines above its bullets. Pages are picked when the post publishes; to put a live post on one more Page later, open it on the review page and tap **Post to <Page>**.
+One Worker can publish to several Pages of the same Meta app, choosing the Page by the county in the post's first line. Facebook only (not Publer). A storm roundup also goes by the county lines above its bullets. Pages are picked when the post publishes; to put a live post on one more Page later, open it on the review page and tap **Post to <Page>**. **Test a hidden share** there makes an unpublished share of another Page's post on the main Page, shows how Facebook treats it, and deletes it when you're done.
 
 1. Give the Meta app access to the new Page and get a never-expiring Page token for it, the same way as the main Page (SETUP.md step 5: select the new Page in Facebook's window, then `me/accounts` lists its token).
 2. Easiest: on the review page, **⚙️ Settings → Facebook Pages → Add a Page**, then fill in its ID, token and counties, **Save** and **Test connection** (docs/SETTINGS.md; tokens need `SETTINGS_KEY` first). Or set it on the Worker, for a Page named, say, `SEOH`:

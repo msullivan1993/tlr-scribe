@@ -143,6 +143,42 @@ const dr = await mcp("post_create", { text: post("Ashland, Boyd County, KY"), ho
 assert.deepEqual((await open(dr.id)).other_pages, []); // drafts have no button
 assert.equal((await rv("topage", { id: dr.id, version: 1, page: "SEOH" }))[0], 400);
 
+// SHARE TEST: a hidden post on the main Page linking to the other Page's copy, read back, then deleted.
+const g = ids.gallia, gFb = fbOf(g);
+assert.equal((await open(ids.other)).share_from, null); // a draft has nothing to share
+assert.equal((await rv("sharetest", { id: ids.other }))[0], 409);
+assert.equal((await open(g)).share_from, "Southeast Ohio");
+const realFetch = globalThis.fetch; let made = null, gone = [], hiddenFlag = false, readFails = false;
+globalThis.fetch = async (u, init = {}) => {
+  const path = String(u).split("/").slice(4).join("/").split("?")[0], prm = new URLSearchParams(init.body || String(u).split("?")[1] || "");
+  const out = (o, status = 200) => new Response(JSON.stringify(o), { status });
+  if (path === "MAINPAGE/feed" && prm.get("link")) { made = Object.fromEntries(prm); return out({ id: "MAINPAGE_900" }); }
+  if (path === "MAINPAGE_900") {
+    if (prm.get("method") === "delete") { gone.push(path); return out({ success: true }); }
+    const f = prm.get("fields");
+    if (f === "is_published") return readFails ? out({ error: { message: "no read", code: 1 } }, 400) : out({ is_published: hiddenFlag });
+    if (f === "parent_id") return out({ parent_id: gFb });
+    if (f === "status_type") return out({ error: { message: "no such field", code: 100 } }, 400);
+    return out(f === "permalink_url" ? { permalink_url: "https://fb/900" } : { attachments: { data: [{ type: "share", target: { id: "1" } }] } });
+  }
+  return realFetch(u, init);
+};
+const st = await rv("sharetest", { id: g });
+assert.equal(st[0], 200, JSON.stringify(st));
+assert.equal(made.published, "false"); assert.equal(made.access_token, "tok-main"); assert.equal(made.link, "https://fb/" + gFb);
+assert.match(made.message, /Gallia County, OH.*\n\nFollow Southeast Ohio for more/);
+assert.ok(st[1].share_test.linked); assert.equal(st[1].share_test.errors.length, 1);
+assert.equal((await open(g)).share_test.url, "https://fb/900");
+assert.equal((await rv("sharetest", { id: g }))[0], 409); // one at a time
+assert.equal((await rv("sharetest-delete", { id: g }))[0], 200);
+assert.equal((await rv("sharetest-delete", { id: g }))[0], 409); assert.equal((await open(g)).share_test, null);
+for (const bad of ["published", "unreadable"]) { // not provably hidden: taken down at once
+  hiddenFlag = bad === "published"; readFails = bad === "unreadable"; gone = [];
+  const r = await rv("sharetest", { id: g });
+  assert.equal(r[0], 409); assert.match(r[1].error, /Test removed/); assert.deepEqual(gone, ["MAINPAGE_900"]); assert.equal((await open(g)).share_test, null);
+}
+globalThis.fetch = realFetch;
+
 // The setup page checks each extra Page with its own token.
 const setup = async (e) => (await W.fetch(new Request("https://x/review/setup", { headers: { Cookie: "scribe_review=rt" } }), e, {})).text();
 const html = await setup(env);
