@@ -5242,7 +5242,7 @@ function draftHoldRefusal(env, text, img, hold, note) {
     return `Nothing was saved. This crash or fire is in a county that may auto-post, so check AUTO-POST: if it meets a condition, send it again with auto_post_minutes; if not, send it again with hold set to one of ${HOLD_REASONS.join(", ")} and the detail in note.`;
   const loc = parts.length >= 4 ? parts.slice(1, -2).join(" · ") : "";
   if ((why === "location" || HOLD_ROAD_NOTE.test(note)) && HOLD_ROAD.test(loc))
-    return `Nothing was saved. The road is no reason to hold this post: its header prints "${loc}". If that road is listed or a STRONG roadmatch and the incident meets a condition, send it again with auto_post_minutes. If it is only a POSSIBLE or web match, take the road out of the post, put the candidate in note and send it again with hold "location". If something else holds it, send that as hold.`;
+    return `Nothing was saved. The road is no reason to hold this post: its header prints "${loc}". If that road is listed, a STRONG roadmatch or confirmed (ROAD CHECK 3) and the incident meets a condition, send it again with auto_post_minutes. If it is only a POSSIBLE or web match, take the road out of the post, put the candidate in note and send it again with hold "location". If something else holds it, send that as hold.`;
   return null;
 }
 
