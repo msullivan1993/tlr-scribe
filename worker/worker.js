@@ -4073,6 +4073,33 @@ function labelChecks(text) {
   const m = WORKING_FIRE_WORDS.exec(body);
   return m ? [`label is "Possible Structure Fire" but the post says "${m[0]}": if crews found fire burning in the building itself (attic, walls, floor, roof, a room), relabel it "Working Structure Fire" now, published posts too; a fire contained to an appliance, stovepipe or chimney flue keeps the label (FIRE LABELS)`] : [];
 }
+// TRAPPED OR STILL INSIDE (writing.md Updates 7): the first post may carry entrapment from the dispatch; after that only
+// a rescue confirmed by crews is written. Flags UPDATE lines that say someone is trapped or not out, a rescue told only
+// by callers, and a "with Entrapment" label with no rescue in the post. Advice only.
+const TRAPPED_WHO = "(?:person|people|persons?|residents?|homeowner|occupants?|drivers?|passengers?|patients?|victims?|(?:fe)?males?|adults?|juveniles?|child|children|someone|somebody|anyone|one|two|three|four)";
+const TRAPPED_WORDS = new RegExp([
+  "\\b(?:trapped|entrapped|entrapment|extricat\\w*|unaccounted for)\\b",
+  `\\b${TRAPPED_WHO}\\b[^.;]{0,40}\\b(?:pinned|(?:still|remains?) (?:inside|in the|under)|not (?:yet )?(?:been )?(?:out|freed|rescued)|(?:unable to|cannot|can't) get out)\\b`,
+  `\\b(?:working|trying|attempting) to (?:free|rescue|reach|remove)\\b[^.;]{0,20}\\b${TRAPPED_WHO}\\b`,
+].join("|"), "i");
+const NOT_TRAPPED = /\b(?:no one|nobody|not|no|none|neither|never)\b[^,.;]{0,25}\b(?:trapped|entrapped|entrapment|pinned|inside|unaccounted for)\b/i;
+const RESCUED = /(?<!\b(?:not|to|be|being)(?: yet)?(?: been)? )\b(?:freed|rescued|extricated|brought out|pulled out|pulled from|removed from the (?:vehicle|car|truck|home|house|residence|building|wreckage))\b/i;
+function entrapmentChecks(text) {
+  const lines = String(text || "").split("\n");
+  const end = lines.findIndex((l) => /^Information is (?:\w+ )?from\b/.test(l.trim()));
+  const updates = (end >= 0 ? lines.slice(1, end) : lines.slice(1)).map((l) => l.trim()).filter((l) => /^UPDATE \d{1,2}:\d{2}/i.test(l));
+  const out = [];
+  let rescue = false;
+  for (const s of updates.flatMap((l) => l.replace(/^UPDATE \d{1,2}:\d{2}\s*[AP]M:\s*/i, "").split(/(?<=[.!?])\s+/))) {
+    const q = `"${s.slice(0, 70)}${s.length > 70 ? "..." : ""}"`;
+    if (RESCUED.test(s)) {
+      if (/\bcallers?\b/i.test(s)) out.push(`${q}: a rescue is written only when crews confirm it, not callers (TRAPPED OR STILL INSIDE, Updates 7)`);
+      else rescue = true;
+    } else if (TRAPPED_WORDS.test(s) && !NOT_TRAPPED.test(s)) out.push(`${q}: an update never says someone is trapped or still inside unless crews confirm the rescue; take it out now, published posts too (TRAPPED OR STILL INSIDE, Updates 7)`);
+  }
+  if (/\bwith Entrapment\b/i.test(lines[0] || "") && !rescue) out.push('label says "with Entrapment" but no update has crews confirming a rescue: use "Vehicle Crash, Possible Entrapment", unless the owner set the label (CRASH LABELS)');
+  return out;
+}
 // STORM MAP KEPT UP: calls were added to a roundup and its map was not sent again. Advice only.
 function stormMapChecks(env, oldText, newText) {
   if (!imagesOn(env) || !imagesAttached(env) || !/ · Multiple locations · /i.test(String(newText).split("\n")[0])) return [];
@@ -6017,7 +6044,7 @@ async function postTool(name, a, env) {
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (!asked && a.hold ? ` · hold: ${String(a.hold).slice(0, 30)}` : "") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
     const noMap = scheduled ? mapHold(env, img) : null;
-    const checks = [...headerChecks(text), ...labelChecks(text), ...wordingChecks(text)];
+    const checks = [...headerChecks(text), ...labelChecks(text), ...entrapmentChecks(text), ...wordingChecks(text)];
     return { id: r.id, version: 1, state: r.state, auto_post_at: scheduled ? localTime(r.auto_post_at) : null, ...(held ? { held: `auto-post held by Worker: ${held}; it is a private draft` } : {}), ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}),
       ...(noMap ? { map_warning: `${noMap}: fix the image with post_update (lat/lon from the road file, or a q the map finds) before ${localTime(r.auto_post_at)}, or the Worker turns this auto-post into a draft` } : {}) };
   }
@@ -6087,7 +6114,7 @@ async function postTool(name, a, env) {
     }
     if (row.text !== cur.text || cur.state !== "published") await notifyPost(env, row, "updated", null, cur.text);
     else if (imageNotice) await notifyPost(env, row, "updated", imageNotice, cur.text);
-    const checks = [...headerChecks(text), ...labelChecks(text), ...wordingChecks(text), ...(a.image && typeof a.image === "object" ? [] : stormMapChecks(env, cur.text, text))];
+    const checks = [...headerChecks(text), ...labelChecks(text), ...entrapmentChecks(text), ...wordingChecks(text), ...(a.image && typeof a.image === "object" ? [] : stormMapChecks(env, cur.text, text))];
     return { id: row.id, version: row.version, state: row.state, ...(checks.length ? { checks } : {}), ...(mapNote ? { image: mapNote } : {}) };
   }
   if (name === "post_supersede") {

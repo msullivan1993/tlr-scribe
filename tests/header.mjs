@@ -58,4 +58,15 @@ assert.equal(labelChecks(fire + "\n\nUPDATE 7:50 PM: Crews are working on the ma
 assert.equal(labelChecks(fire + "\n\nUPDATE 7:33 PM: The first unit on scene reports smoke from the eave, and everyone is out." + foot).length, 0);
 assert.equal(labelChecks(fire.replace("Possible", "Working") + "\n\nUPDATE 8:04 PM: Crews found fire in the attic." + foot).length, 0);
 assert.equal(labelChecks("🔥 Possible Structure Fire · Ashland, Boyd County, KY · Dec 19, 2026, 7:25 PM\n\nFire showing is written in the footer only." .replace("Fire showing is written in the footer only.", "Ashland FD is responding.") + "\n\nInformation is from scanner. Fire showing.").length, 0);
-
+// An UPDATE line never says someone is trapped or still inside; only a rescue crews confirm (writing.md Updates 7).
+let ec = w.slice(w.indexOf("const TRAPPED_WHO")); ec = ec.slice(0, ec.indexOf("\n}\n") + 3);
+const entrapmentChecks = new Function(ec + "; return entrapmentChecks;")();
+const ent = (update, type = "Vehicle Crash, Possible Entrapment") => entrapmentChecks(crash.replace("Vehicle Crash", type) + " The caller reported one person is trapped." + (update ? "\n\nUPDATE 6:51 PM: " + update : "") + foot).length;
+assert.equal(ent(""), 0, "the original post may report it");
+for (const u of ["Crews report the resident is not out of the home.", "Crews on scene report one person is trapped.", "Crews confirm entrapment.", "One person is still inside the home.",
+  "The driver is pinned under the vehicle.", "Crews are working to free the driver.", "The driver has not been freed.", "Callers reported the person has been freed.", "Two people are unaccounted for."]) assert.equal(ent(u), 1, u);
+for (const u of ["Crews freed the driver.", "The driver has been freed from the vehicle.", "Crews report no one is trapped.", "Crews report no entrapment.", "Everyone is out of the home.", "No one was found inside.",
+  "The fire is still inside the walls.", "Crews on scene report the house trailer is fully engulfed.", "One lane is still blocked."]) assert.equal(ent(u), 0, u);
+assert.equal(ent("Crews on scene report two vehicles.", "Vehicle Crash with Entrapment"), 1);
+assert.equal(ent("Crews freed the driver.", "Vehicle Crash with Entrapment"), 0);
+console.log("entrapment ok");
