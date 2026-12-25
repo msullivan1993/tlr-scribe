@@ -143,7 +143,7 @@ const dr = await mcp("post_create", { text: post("Ashland, Boyd County, KY"), ho
 assert.deepEqual((await open(dr.id)).other_pages, []); // drafts have no button
 assert.equal((await rv("topage", { id: dr.id, version: 1, page: "SEOH" }))[0], 400);
 
-// SHARE TO THE MAIN PAGE: a link post to the other Page's copy, once, never next to a full copy; its first line follows.
+// SHARE TO THE MAIN PAGE: a link post to the other Page's copy, once, never next to a full copy; its text is only the Follow line.
 const g = ids.gallia, share = async (id) => rv("sharemain", { id, version: (await open(id)).version });
 for (const id of [ids.other, ids.scioto, ids.boyd]) { // a draft, and two the main Page has in full
   assert.equal((await open(id)).share_from, null); assert.equal((await share(id))[0], 409);
@@ -167,17 +167,16 @@ failWith = 0;
 const taps = await Promise.all([rv("sharemain", { id: g, version: gp.version }), rv("sharemain", { id: g, version: gp.version })]);
 assert.deepEqual(taps.map((r) => r[0]).sort(), [200, 409]); assert.equal(links.length, 1);
 assert.equal(links[0].access_token, "tok-main"); assert.equal(links[0].link, "https://fb/" + fbOf(g)); assert.equal(links[0].published, undefined);
-assert.match(links[0].message, /Gallia County, OH.*\n\nFollow Southeast Ohio for more updates in this area\.$/);
+assert.equal(links[0].message, "Follow Southeast Ohio for more incident reports.");
 gp = await open(g);
 assert.ok(gp.share.posted && gp.share.url && !gp.share.error); assert.ok(!gp.other_pages.some((x) => x.key === "main"));
 assert.equal((await share(g))[0], 409);
 const shFb = sq.prepare("SELECT fb_id FROM post_shares WHERE post_id = ?").get(g).fb_id;
-const relabel = async (from, to) => { const p = await open(g); return rv("save", { id: g, version: p.version, text: p.text.replace(from, to) }); };
-assert.equal((await relabel("🔥 Structure Fire", "🔥 Working Structure Fire"))[0], 200);
-assert.match(fbText[shFb], /^🔥 Working Structure Fire .*\n\nFollow Southeast Ohio/);
-fbText[shFb] = "Reworded by hand";
-assert.equal((await relabel("🔥 Working Structure Fire", "🔥 Structure Fire"))[0], 200);
-assert.equal(fbText[shFb], "Reworded by hand"); assert.match((await open(g)).share.error, /edited on Facebook/);
+{ // an edit reaches the original, which the share frames; the share's own text stays
+  const p = await open(g), was = fbText[shFb];
+  assert.equal((await rv("save", { id: g, version: p.version, text: p.text.replace("🔥 Structure Fire", "🔥 Working Structure Fire") }))[0], 200);
+  assert.match(fbText[fbOf(g)], /^🔥 Working/); assert.equal(fbText[shFb], was); assert.ok(!(await open(g)).share.error);
+}
 
 // REMOVE THE SHARE: deleted on Facebook, never shared again by itself, but the button may.
 assert.equal((await rv("shareremove", { id: g }))[0], 200); assert.ok(fbLog.includes(`POST ${shFb} tok-main`));
@@ -201,7 +200,7 @@ env.MAIN_SHARE = "auto"; env.MAIN_SHARE_MAX_PER_DAY = "2";
 await cron(); assert.equal(yes.filter(shared).length, 2, "daily cap");
 env.MAIN_SHARE_MAX_PER_DAY = "50"; env.MAIN_SHARE_TAG = "on"; env.FB_PAGE_AREA_SEOH = "southeast Ohio";
 await cron(); assert.ok(yes.every(shared)); assert.ok(no.every((id) => !shared(id)), "shared: " + no.filter(shared));
-assert.match(links.at(-1).message, /\n\nFollow @\[SEOHPAGE\] for more updates in southeast Ohio\.$/);
+assert.equal(links.at(-1).message, "Follow @[SEOHPAGE] for more incident reports from across southeast Ohio.");
 let count = links.length; await cron(); assert.equal(links.length, count, "each once");
 await upd(no[1], "Crews confirm one person is trapped."); // a call that turns serious later is shared then
 { const p = await open(no[1]); await rv("save", { id: no[1], version: p.version, text: p.text.replace("Crash, Possible", "Crash with") }); }
