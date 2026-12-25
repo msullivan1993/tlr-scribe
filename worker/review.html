@@ -395,7 +395,7 @@ function pagesManager() {
     const f = (name, label, help) => sxField({ ...sxItem(name + sfx), label, help });
     return `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(title)}</b><span class="chip">${k === "main" ? "Main Page" : esc(k)}</span></div>
       ${f("FB_PAGE_TITLE", "Name on the review page", "")}
-      ${k === "main" ? "" : f("FB_PAGE_AREA", "Area it covers", "Ends the line on a main Page share: Follow this Page for more updates in ... e.g. southeast Ohio. Empty = this area.")}
+      ${k === "main" ? "" : f("FB_PAGE_AREA", "Area it covers", "The text of a main Page share: Follow this Page for more incident reports from across ... e.g. southeast Ohio. Empty = the line ends at reports.")}
       ${f("FB_PAGE_ID", "Page ID", "From me/accounts in the Graph API Explorer, or the Page's About section.")}
       ${f("FB_PAGE_TOKEN", "Page access token", "The Page's own token (me/accounts), not your user token. Saved encrypted; never shown again.")}
       ${f("FB_PAGE_COUNTIES", "Counties", k === "main" ? "Empty = every post no other Page takes. Posts from counties no Page lists always go here." : "Posts from these counties go to this Page. A county on two Pages is posted on both.")}
