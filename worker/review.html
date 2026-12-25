@@ -228,16 +228,11 @@ function pagesChips(p) {
     + p.pages.filter((x) => x.url && x.error).map((x) => `<span class="chip" style="color:var(--red)">${esc(x.page)}: ${esc(x.error)}</span>`).join("");
 }
 
-// Hidden test of sharing another Page's post on the main Page: the button, then what Facebook made of it.
-function shareTestBox(p) {
-  const t = p.share_test;
-  if (!t) return p.share_from ? `<button class="btn" id="sharetest">Test a hidden share to ${esc(p.share_to)}</button>` : "";
-  const a = t.attachment;
-  const lines = [`Linked to the original post: ${t.linked ? "yes" : "no"}`, `Parent post: ${t.parent_id || "none"}`, `Kind: ${t.status_type || "not given"}`,
-    `Attachment: ${a ? [a.type, a.media_type, a.title, a.target].filter(Boolean).join(" · ") : "none"}`, ...(t.errors || [])];
-  return `<h2>Hidden test share</h2><div class="box"><div class="small">On ${esc(p.share_to)}, hidden from followers. Shares the post on ${esc(t.from)}.</div>
-    <div class="log">${lines.map(esc).join("<br>")}</div>
-    <div class="row">${t.url ? `<a class="btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="${esc(t.url)}" target="_blank" rel="noopener">See it on Facebook</a>` : ""}<button class="btn danger" id="sharetestdel">Delete the test</button></div></div>`;
+// Sharing another Page's post on the main Page: the button, or the share once made.
+function shareBox(p) {
+  const s = p.share;
+  return s && s.posted ? `<div class="meta">${s.url ? `<a class="chip" href="${esc(s.url)}" target="_blank" rel="noopener">Shared on ${esc(p.share_to)}</a>` : `<span class="chip">Shared on ${esc(p.share_to)}</span>`}${s.error ? `<span class="chip" style="color:var(--red)">${esc(s.error)}</span>` : ""}</div>`
+    : p.share_from ? `<button class="btn" id="sharemain">Share to ${esc(p.share_to)}</button>` : "";
 }
 
 // SETTINGS TAB (⚙️): the Worker's settings, saved in its database (secrets encrypted, never shown again).
@@ -571,7 +566,7 @@ async function showPost(id, quiet) {
       ${pagesChips(p)}
       ${p.error ? `<span class="chip" style="color:var(--red)">${esc(p.error)}</span>` : ""}</div>
     ${(p.other_pages || []).map((x) => `<button class="btn" data-topage="${esc(x.key)}">Post to ${esc(x.title)}</button>`).join("")}
-    ${shareTestBox(p)}
+    ${shareBox(p)}
     <a class="btn" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="#post-${p.id}/fix">${p.state === "published" ? "Fix location &amp; redraw image" : "Fix location, label &amp; image"}</a>
     <label for="txt">Post text${editable ? " · tap to edit" : ""}</label>
     <textarea id="txt" ${editable ? "" : "readonly"}>${esc(p.text)}</textarea>
@@ -607,15 +602,14 @@ async function showPost(id, quiet) {
     try { const r = await api("topage", { id: p.id, version: p.version, page: x.key }); toast("Posted on " + r.page); state.post = null; await showPost(p.id); }
     catch (e) { toast(e.message, 9000); busy(false); }
   }));
-  const shareAct = (el, route, done, ask) => { if ($(el)) $(el).onclick = async () => {
+  if ($("#sharemain")) $("#sharemain").onclick = async () => {
     if (txt() !== p.text) { toast("Save or undo your text changes first.", 6000); return; }
-    if (!confirm(ask)) return;
+    const bad = p.share && p.share.error ? `The last try failed (${p.share.error}). Check that ${p.share_to} doesn't have it already.\n\n` : "";
+    if (!confirm(`${bad}Share the ${p.share_from} post on ${p.share_to} now? Followers will see it.`)) return;
     busy(true);
-    try { await api(route, { id: p.id }); toast(done); state.post = null; await showPost(p.id); }
+    try { const r = await api("sharemain", { id: p.id, version: p.version }); toast("Shared on " + r.page); state.post = null; await showPost(p.id); }
     catch (e) { toast(e.message, 9000); busy(false); }
-  }; };
-  shareAct("#sharetest", "sharetest", "Test made", `Make a hidden test share on ${p.share_to}? Followers won't see it.`);
-  shareAct("#sharetestdel", "sharetest-delete", "Test deleted", "Delete the hidden test share from Facebook?");
+  };
   if ($("#discard")) $("#discard").onclick = async () => { if (!confirm("Discard this draft?")) return; busy(true); try { await api("discard", { id: p.id }); toast("Discarded"); location.hash = ""; } catch (e) { toast(e.message, 6000); busy(false); } };
   const copy = async (t) => { try { await navigator.clipboard.writeText(t); toast("Copied"); } catch { toast("Copy failed; long-press the text instead"); } };
   if ($("#xcopy")) $("#xcopy").onclick = () => copy(xText(p.text));
