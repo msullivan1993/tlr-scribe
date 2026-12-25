@@ -231,7 +231,7 @@ function pagesChips(p) {
 // Sharing another Page's post on the main Page: the button, or the share once made.
 function shareBox(p) {
   const s = p.share;
-  return s && s.posted ? `<div class="meta">${s.url ? `<a class="chip" href="${esc(s.url)}" target="_blank" rel="noopener">Shared on ${esc(p.share_to)}</a>` : `<span class="chip">Shared on ${esc(p.share_to)}</span>`}${s.error ? `<span class="chip" style="color:var(--red)">${esc(s.error)}</span>` : ""}</div>`
+  return s && s.posted ? `<div class="meta">${s.url ? `<a class="chip" href="${esc(s.url)}" target="_blank" rel="noopener">Shared on ${esc(p.share_to)}</a>` : `<span class="chip">Shared on ${esc(p.share_to)}</span>`}${s.error ? `<span class="chip" style="color:var(--red)">${esc(s.error)}</span>` : ""}</div><button class="btn danger" id="shareremove">Remove the share</button>`
     : p.share_from ? `<button class="btn" id="sharemain">Share to ${esc(p.share_to)}</button>` : "";
 }
 
@@ -395,10 +395,11 @@ function pagesManager() {
     const f = (name, label, help) => sxField({ ...sxItem(name + sfx), label, help });
     return `<div class="box"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(title)}</b><span class="chip">${k === "main" ? "Main Page" : esc(k)}</span></div>
       ${f("FB_PAGE_TITLE", "Name on the review page", "")}
+      ${k === "main" ? "" : f("FB_PAGE_AREA", "Area it covers", "Ends the line on a main Page share: Follow this Page for more updates in ... e.g. southeast Ohio. Empty = this area.")}
       ${f("FB_PAGE_ID", "Page ID", "From me/accounts in the Graph API Explorer, or the Page's About section.")}
       ${f("FB_PAGE_TOKEN", "Page access token", "The Page's own token (me/accounts), not your user token. Saved encrypted; never shown again.")}
       ${f("FB_PAGE_COUNTIES", "Counties", k === "main" ? "Empty = every post no other Page takes. Posts from counties no Page lists always go here." : "Posts from these counties go to this Page. A county on two Pages is posted on both.")}
-      <div class="row"><button class="btn" type="button" onclick="testPage('${k}')">Test connection</button>${k !== "main" && !ro ? `<button class="btn danger" type="button" onclick="removePage('${k}')">Remove</button>` : ""}</div>
+      <div class="row"><button class="btn" type="button" onclick="testPage('${k}')">Test connection</button>${k !== "main" && !ro ? `<button class="btn" type="button" onclick="testTag('${k}')">Test tagging</button><button class="btn danger" type="button" onclick="removePage('${k}')">Remove</button>` : ""}</div>
       <div class="small" id="pt_${k}"></div></div>`;
   };
   return ["main", ...pageKeys()].map(card).join("") + (ro ? "" : `<button class="btn" type="button" onclick="addPage()">Add a Page</button>`)
@@ -418,13 +419,18 @@ function addPage() {
 function removePage(k) {
   if (!confirm("Stop posting to this Page? Its settings saved here are cleared; posts already on Facebook stay.")) return;
   state.sx.changes.FB_PAGES = pageKeys().filter((x) => x !== k).join(", ");
-  for (const n of ["FB_PAGE_TITLE_", "FB_PAGE_ID_", "FB_PAGE_TOKEN_", "FB_PAGE_COUNTIES_"]) if (sxItem(n + k).source === "panel") state.sx.changes[n + k] = null;
+  for (const n of ["FB_PAGE_TITLE_", "FB_PAGE_AREA_", "FB_PAGE_ID_", "FB_PAGE_TOKEN_", "FB_PAGE_COUNTIES_"]) if (sxItem(n + k).source === "panel") state.sx.changes[n + k] = null;
   state.sx.open = "Pages"; sxRedraw();
 }
 async function testPage(k) {
   const el = $("#pt_" + k); el.textContent = Object.keys(state.sx.changes).length ? "Save your changes first; testing the saved settings…" : "Testing…";
   const r = await api("settings/test-page", { page: k }).catch((e) => ({ ok: false, error: e.message }));
   el.innerHTML = r.ok ? `✅ Facebook answered as "${esc(r.name)}"` : `<span style="color:var(--red)">❌ ${esc(r.error)}</span>`;
+}
+async function testTag(k) {
+  const el = $("#pt_" + k); el.textContent = "Testing with a hidden post…";
+  const r = await api("settings/test-tag", { page: k }).catch((e) => ({ ok: false, error: e.message }));
+  el.innerHTML = !r.ok ? `<span style="color:var(--red)">❌ ${esc(r.error)}</span>` : r.tagged ? "✅ Tagging works: you can turn on Tag the other Page in a share." : `❌ Facebook did not make a tag. It shows: ${esc(r.shows)}`;
 }
 async function previewPages() {
   const all = new Set();
@@ -602,9 +608,15 @@ async function showPost(id, quiet) {
     try { const r = await api("topage", { id: p.id, version: p.version, page: x.key }); toast("Posted on " + r.page); state.post = null; await showPost(p.id); }
     catch (e) { toast(e.message, 9000); busy(false); }
   }));
+  if ($("#shareremove")) $("#shareremove").onclick = async () => {
+    if (!confirm(`Delete the share on ${p.share_to}? The ${p.pages && p.pages[0] ? p.pages[0].page : "original"} post stays.`)) return;
+    busy(true);
+    try { const r = await api("shareremove", { id: p.id }); toast("Share removed from " + r.page); state.post = null; await showPost(p.id); }
+    catch (e) { toast(e.message, 9000); busy(false); }
+  };
   if ($("#sharemain")) $("#sharemain").onclick = async () => {
     if (txt() !== p.text) { toast("Save or undo your text changes first.", 6000); return; }
-    const bad = p.share && p.share.error ? `The last try failed (${p.share.error}). Check that ${p.share_to} doesn't have it already.\n\n` : "";
+    const bad = p.share && p.share.error && p.share.error !== "removed" ? `The last try failed (${p.share.error}). Check that ${p.share_to} doesn't have it already.\n\n` : "";
     if (!confirm(`${bad}Share the ${p.share_from} post on ${p.share_to} now? Followers will see it.`)) return;
     busy(true);
     try { const r = await api("sharemain", { id: p.id, version: p.version }); toast("Shared on " + r.page); state.post = null; await showPost(p.id); }

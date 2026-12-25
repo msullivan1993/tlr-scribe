@@ -167,7 +167,7 @@ failWith = 0;
 const taps = await Promise.all([rv("sharemain", { id: g, version: gp.version }), rv("sharemain", { id: g, version: gp.version })]);
 assert.deepEqual(taps.map((r) => r[0]).sort(), [200, 409]); assert.equal(links.length, 1);
 assert.equal(links[0].access_token, "tok-main"); assert.equal(links[0].link, "https://fb/" + fbOf(g)); assert.equal(links[0].published, undefined);
-assert.match(links[0].message, /Gallia County, OH.*\n\nFollow Southeast Ohio for more/);
+assert.match(links[0].message, /Gallia County, OH.*\n\nFollow Southeast Ohio for more updates in this area\.$/);
 gp = await open(g);
 assert.ok(gp.share.posted && gp.share.url && !gp.share.error); assert.ok(!gp.other_pages.some((x) => x.key === "main"));
 assert.equal((await share(g))[0], 409);
@@ -178,7 +178,53 @@ assert.match(fbText[shFb], /^🔥 Working Structure Fire .*\n\nFollow Southeast 
 fbText[shFb] = "Reworded by hand";
 assert.equal((await relabel("🔥 Working Structure Fire", "🔥 Structure Fire"))[0], 200);
 assert.equal(fbText[shFb], "Reworded by hand"); assert.match((await open(g)).share.error, /edited on Facebook/);
+
+// REMOVE THE SHARE: deleted on Facebook, never shared again by itself, but the button may.
+assert.equal((await rv("shareremove", { id: g }))[0], 200); assert.ok(fbLog.includes(`POST ${shFb} tok-main`));
+assert.equal((await open(g)).share.posted, false); assert.equal((await open(g)).share_from, "Southeast Ohio");
+assert.equal((await rv("shareremove", { id: g }))[0], 409);
+
+// AUTOMATIC SHARES: off by default; auto-posts only; the type decides; each once; capped; never a full copy's double.
+const mk = async (head, body = "Crews are responding.", place = "Gallipolis, Gallia County, OH", by = "worker") => {
+  const { id } = await mcp("post_create", { text: `${head} · 100 block of Main Street · ${place} · Dec 5, 2026, 2:00 AM\n\n${body}` + FOOT, hold: "not_confirmed" });
+  assert.equal((await pub(id))[0], 200);
+  sq.prepare("UPDATE posts SET published_by = ? WHERE id = ?").run(by, id);
+  return id;
+};
+const shared = (id) => sq.prepare("SELECT fb_id FROM post_shares WHERE post_id = ?").get(id)?.fb_id || null;
+const yes = [await mk("🔥 Working Structure Fire"), await mk("🚗 Vehicle Crash with Entrapment"), await mk("🚗 Pedestrian Struck", "Crews are responding.\n\nUPDATE 2:10 AM: Crews requested a medical helicopter.")];
+const no = [await mk("🔥 Possible Structure Fire"), await mk("🚗 Vehicle Crash, Possible Entrapment"), await mk("🚗 Vehicle Crash with Injuries"), await mk("⚠️ Landing Zone", "A medical helicopter is landing."),
+  await mk("🔥 Working Structure Fire", undefined, undefined, "owner"), await mk("🔥 Working Structure Fire", undefined, "Portsmouth, Scioto County, OH"), await mk("🔥 Working Structure Fire", undefined, "Ashland, Boyd County, KY"),
+  await mk("🔥 Working Structure Fire", "The coroner is responding.")];
+await cron(); assert.ok(yes.every((id) => !shared(id)), "off by default");
+env.MAIN_SHARE = "auto"; env.MAIN_SHARE_MAX_PER_DAY = "2";
+await cron(); assert.equal(yes.filter(shared).length, 2, "daily cap");
+env.MAIN_SHARE_MAX_PER_DAY = "50"; env.MAIN_SHARE_TAG = "on"; env.FB_PAGE_AREA_SEOH = "southeast Ohio";
+await cron(); assert.ok(yes.every(shared)); assert.ok(no.every((id) => !shared(id)), "shared: " + no.filter(shared));
+assert.match(links.at(-1).message, /\n\nFollow @\[SEOHPAGE\] for more updates in southeast Ohio\.$/);
+let count = links.length; await cron(); assert.equal(links.length, count, "each once");
+await upd(no[1], "Crews confirm one person is trapped."); // a call that turns serious later is shared then
+{ const p = await open(no[1]); await rv("save", { id: no[1], version: p.version, text: p.text.replace("Crash, Possible", "Crash with") }); }
+await cron(); assert.ok(shared(no[1]));
+await rv("shareremove", { id: yes[0] }); count = links.length; await cron(); assert.equal(links.length, count, "a removed share stays removed");
+failWith = 500; const lost = await mk("🔥 Working Structure Fire"); await cron(); failWith = 0; await cron();
+assert.equal(shared(lost), null, "a failed automatic share is left to the owner"); assert.match((await open(lost)).share.error, /may already be on Facebook/);
+delete env.MAIN_SHARE; delete env.MAIN_SHARE_TAG; delete env.MAIN_SHARE_MAX_PER_DAY;
+
+// TAG TEST: hidden, read back, deleted.
+let tagPost = null, tags = [{ id: "SEOHPAGE" }], tagGone = 0;
+globalThis.fetch = async (u, init = {}) => {
+  const prm = new URLSearchParams(init.body || ""), out = (o) => new Response(JSON.stringify(o));
+  if (String(u).endsWith("/MAINPAGE/feed")) { tagPost = Object.fromEntries(prm); return out({ id: "MAINPAGE_T" }); }
+  if (String(u).includes("/MAINPAGE_T")) { if (prm.get("method") === "delete") { tagGone++; return out({ success: true }); } return out({ message: "Tag test: x", message_tags: tags }); }
+  return realFetch(u, init);
+};
+let tt = (await rv("settings/test-tag", { page: "SEOH" }))[1];
+assert.ok(tt.ok && tt.tagged); assert.equal(tagPost.published, "false"); assert.match(tagPost.message, /@\[SEOHPAGE\]/); assert.equal(tagGone, 1);
+tags = undefined; tt = (await rv("settings/test-tag", { page: "SEOH" }))[1]; assert.ok(tt.ok && !tt.tagged); assert.equal(tagGone, 2);
+assert.equal((await rv("settings/test-tag", { page: "main" }))[1].ok, false);
 globalThis.fetch = realFetch;
+
 // The setup page checks each extra Page with its own token.
 const setup = async (e) => (await W.fetch(new Request("https://x/review/setup", { headers: { Cookie: "scribe_review=rt" } }), e, {})).text();
 const html = await setup(env);
