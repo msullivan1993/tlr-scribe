@@ -200,7 +200,7 @@ env.MAIN_SHARE = "auto"; env.MAIN_SHARE_MAX_PER_DAY = "2";
 await cron(); assert.equal(yes.filter(shared).length, 2, "daily cap");
 env.MAIN_SHARE_MAX_PER_DAY = "50"; env.MAIN_SHARE_TAG = "on"; env.FB_PAGE_AREA_SEOH = "southeast Ohio";
 await cron(); assert.ok(yes.every(shared)); assert.ok(no.every((id) => !shared(id)), "shared: " + no.filter(shared));
-assert.equal(links.at(-1).message, "Follow @[SEOHPAGE] for more incident reports from across southeast Ohio.");
+assert.equal(links.at(-1).message, "Follow Southeast Ohio for more incident reports from across southeast Ohio.", "no tag before the test has worked");
 let count = links.length; await cron(); assert.equal(links.length, count, "each once");
 await upd(no[1], "Crews confirm one person is trapped."); // a call that turns serious later is shared then
 { const p = await open(no[1]); await rv("save", { id: no[1], version: p.version, text: p.text.replace("Crash, Possible", "Crash with") }); }
@@ -208,20 +208,31 @@ await cron(); assert.ok(shared(no[1]));
 await rv("shareremove", { id: yes[0] }); count = links.length; await cron(); assert.equal(links.length, count, "a removed share stays removed");
 failWith = 500; const lost = await mk("🔥 Working Structure Fire"); await cron(); failWith = 0; await cron();
 assert.equal(shared(lost), null, "a failed automatic share is left to the owner"); assert.match((await open(lost)).share.error, /may already be on Facebook/);
-delete env.MAIN_SHARE; delete env.MAIN_SHARE_TAG; delete env.MAIN_SHARE_MAX_PER_DAY;
+delete env.MAIN_SHARE; delete env.MAIN_SHARE_MAX_PER_DAY;
 
-// TAG TEST: hidden, read back, deleted.
-let tagPost = null, tags = [{ id: "SEOHPAGE" }], tagGone = 0;
+// TAG TEST: hidden posts, read back, deleted: the main Page itself, the Page's ID, the ID in its post links.
+let tagIds = [], works = [], tagGone = 0;
 globalThis.fetch = async (u, init = {}) => {
   const prm = new URLSearchParams(init.body || ""), out = (o) => new Response(JSON.stringify(o));
-  if (String(u).endsWith("/MAINPAGE/feed")) { tagPost = Object.fromEntries(prm); return out({ id: "MAINPAGE_T" }); }
-  if (String(u).includes("/MAINPAGE_T")) { if (prm.get("method") === "delete") { tagGone++; return out({ success: true }); } return out({ message: "Tag test: x", message_tags: tags }); }
+  if (String(u).endsWith("/MAINPAGE/feed") && /^Tag test/.test(prm.get("message") || "")) { assert.equal(prm.get("published"), "false"); tagIds.push(/@\[(\w+)\]/.exec(prm.get("message"))[1]); return out({ id: "MAINPAGE_T" }); }
+  if (String(u).includes("/MAINPAGE_T")) {
+    if (prm.get("method") === "delete") { tagGone++; return out({ success: true }); }
+    const ok = works.includes(tagIds.at(-1)); return out({ message: ok ? "Tag test: Name" : "Tag test: ", ...(ok ? { message_tags: [{ id: "any" }] } : {}) });
+  }
+  if (String(u).endsWith("/MAINPAGE/feed") && prm.get("link")) links.push(Object.fromEntries(prm));
   return realFetch(u, init);
 };
-let tt = (await rv("settings/test-tag", { page: "SEOH" }))[1];
-assert.ok(tt.ok && tt.tagged); assert.equal(tagPost.published, "false"); assert.match(tagPost.message, /@\[SEOHPAGE\]/); assert.equal(tagGone, 1);
-tags = undefined; tt = (await rv("settings/test-tag", { page: "SEOH" }))[1]; assert.ok(tt.ok && !tt.tagged); assert.equal(tagGone, 2);
-assert.equal((await rv("settings/test-tag", { page: "main" }))[1].ok, false);
+const tagRun = async () => (await rv("settings/test-tag", { page: "SEOH" }))[1];
+const nextShare = async () => { const id = await mk("🔥 Working Structure Fire"); assert.equal((await share(id))[0], 200); return links.at(-1).message; };
+sq.prepare("UPDATE post_pages SET fb_url = 'https://www.facebook.com/1221001935/posts/77' WHERE page = 'SEOH'").run();
+works = ["MAINPAGE"]; let tt = await tagRun();
+assert.ok(tt.ok && !tt.tagged); assert.deepEqual(tagIds, ["MAINPAGE", "SEOHPAGE", "1221001935"]); assert.equal(tagGone, 3);
+assert.deepEqual(tt.results.map((x) => x.tagged), [true, false, false]); assert.match(await nextShare(), /^Follow Southeast Ohio for/);
+sq.prepare("UPDATE post_pages SET fb_url = 'https://www.facebook.com/1221001935/posts/77' WHERE page = 'SEOH'").run();
+works = ["MAINPAGE", "1221001935"]; tt = await tagRun(); assert.ok(tt.tagged); assert.match(await nextShare(), /^Follow @\[1221001935\] for/);
+works = ["SEOHPAGE"]; tt = await tagRun(); assert.ok(tt.tagged); assert.match(await nextShare(), /^Follow @\[SEOHPAGE\] for/);
+works = []; tt = await tagRun(); assert.ok(!tt.tagged); assert.match(await nextShare(), /^Follow Southeast Ohio for/, "a failed test turns the tag off again");
+delete env.MAIN_SHARE_TAG; assert.equal((await rv("settings/test-tag", { page: "main" }))[1].ok, false);
 globalThis.fetch = realFetch;
 
 // The setup page checks each extra Page with its own token.

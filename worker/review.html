@@ -428,9 +428,9 @@ async function testPage(k) {
   el.innerHTML = r.ok ? `✅ Facebook answered as "${esc(r.name)}"` : `<span style="color:var(--red)">❌ ${esc(r.error)}</span>`;
 }
 async function testTag(k) {
-  const el = $("#pt_" + k); el.textContent = "Testing with a hidden post…";
+  const el = $("#pt_" + k); el.textContent = "Testing with hidden posts…";
   const r = await api("settings/test-tag", { page: k }).catch((e) => ({ ok: false, error: e.message }));
-  el.innerHTML = !r.ok ? `<span style="color:var(--red)">❌ ${esc(r.error)}</span>` : r.tagged ? "✅ Tagging works: you can turn on Tag the other Page in a share." : `❌ Facebook did not make a tag. It shows: ${esc(r.shows)}`;
+  el.innerHTML = !r.ok ? `<span style="color:var(--red)">❌ ${esc(r.error)}</span>` : `${r.tagged ? "✅ Tagging works: you can turn on Tag the other Page in a share." : "❌ Facebook did not tag this Page."}<br>${r.results.map((x) => `${x.tagged ? "✅" : "❌"} ${esc(x.what)} (${esc(x.id)}): ${esc(x.shows)}`).join("<br>")}`;
 }
 async function previewPages() {
   const all = new Set();
