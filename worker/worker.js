@@ -4046,17 +4046,22 @@ const WORDING_SLIPS = [
   [/\binjuries (?:were|are) unknown\b/i, '"Injuries were unknown": leave it out; say injuries only when someone reports them or reports none'],
   [/\baccording to the caller\b/i, 'start with the source: "The caller reported..."'],  [/\b(?:being|been|be|get|gets|got) (?:gotten|got)\b/i, 'radio words copied as is ("everyone is being gotten out"): say it plainly, "everyone is getting out of the home" or, once crews say so, "everyone is out of the residence" (RADIO WORDS INTO PLAIN ENGLISH)'],
 ];
+// The summary is what callers and dispatch said before anyone arrived; crediting crews there is nearly always dispatch
+// traffic taken for a size-up (Flatwoods KY 503 crash, post 2177), or a size-up that belongs in an UPDATE line.
+const CREW_FINDING = /\b(?:crews?|firefighters|deputies|officers|troopers|medics|(?:first |the )?units?)(?: (?:on|at the) scene)? (?:reports?|reported|say|says|said|advises?|advised|confirms?|confirmed|found)\b/i;
 function wordingChecks(text) {
   const lines = String(text || "").split("\n").slice(1);
   const end = lines.findIndex((l) => /^Information is (?:\w+ )?from\b/.test(l.trim()));
   const out = [];
   for (const raw of end >= 0 ? lines.slice(0, end) : lines) {
+    const summary = !/^\s*UPDATE \d{1,2}:\d{2}/i.test(raw);
     const line = raw.trim().replace(/^UPDATE \d{1,2}:\d{2}\s*[AP]M:\s*/i, "");
     for (const s of line.split(/(?<=[.!?])\s+/)) {
       if (!s) continue;
       const q = `"${s.slice(0, 70)}${s.length > 70 ? "..." : ""}"`;
       if (/^(A|An)\s/.test(s)) out.push(`${q}: starts with "${s.split(/\s+/)[0]}"; start with who or what is acting ("The caller reported...", "Crews requested...", "One female..."), or fold it into the sentence before (NO SENTENCE STARTS WITH "A" OR "AN")`);
       if (/^(?:The )?first (?:engine|unit|truck|crew) (?:is|has arrived) on scene\.$/i.test(s)) out.push(`${q}: an arrival alone is not news; wait for the size-up (Updates 1)`);
+      if (summary && CREW_FINDING.test(s)) out.push(`${q}: credits crews in the summary; dispatch and callers are "The caller reported...", and what a unit on scene found is its own UPDATE line at its own time ("CREWS REPORT" NEEDS A CREW THAT IS THERE)`);
       for (const [re, why, unless] of WORDING_SLIPS) if (re.test(s) && !(unless && unless.test(s))) out.push(`${q}: ${why}`);
     }
   }

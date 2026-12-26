@@ -30,7 +30,7 @@ assert.equal(isOngoingText(crash + "\n\nUPDATE 6:51 PM: The call was cancelled."
 assert.equal(isOngoingText(crash + "\n\nUPDATE 7:20 PM: Crews cleared the scene, and the road remains closed."), false);
 // Body sentences that start with "A" or "An" are flagged (WORDING); header, footer and UPDATE prefixes are not.
 let wc = w.slice(w.indexOf("function wordingChecks")); wc = wc.slice(0, wc.indexOf("\n}\n") + 3);
-let slips = w.slice(w.indexOf("const WORDING_SLIPS")); slips = slips.slice(0, slips.indexOf("\n];\n") + 4);
+let slips = w.slice(w.indexOf("const WORDING_SLIPS")); slips = slips.slice(0, slips.indexOf("function wordingChecks"));
 const wordingChecks = new Function(slips + wc + "; return wordingChecks;")();
 const foot = "\n\nInformation is from live scanner transcriptions and may not be complete or accurate.\n🎧 A footer line.";
 assert.equal(wordingChecks(crash + foot).length, 0);
@@ -38,7 +38,7 @@ const bad = wordingChecks(crash + " A female was reported complaining of injurie
 assert.equal(bad.filter((x) => /starts with "A"/.test(x)).length, 2);
 assert.ok(bad.some((x) => /passive "was reported"/.test(x)));
 assert.ok(bad.some((x) => /bare "injuries"/.test(x)));
-assert.equal(wordingChecks(crash + " One of the drivers said no one was hurt. Crews report the driver is not injured. One female is complaining of a neck injury. Crews are checking one female with unknown injuries. Crews report no injuries." + foot).length, 0);
+assert.equal(wordingChecks(crash + "\n\nUPDATE 6:51 PM: One of the drivers said no one was hurt. Crews report the driver is not injured. One female is complaining of a neck injury. Crews are checking one female with unknown injuries. Crews report no injuries." + foot).length, 0);
 assert.ok(wordingChecks(crash + " One female has unknown injuries." + foot).some((x) => /with unknown injuries/.test(x)));
 assert.ok(wordingChecks(crash + " Crews are treating one person with injuries." + foot).some((x) => /bare "injuries"/.test(x)));
 assert.ok(wordingChecks(crash + " The home is full of smoke and everyone is being gotten out." + foot).some((x) => /RADIO WORDS INTO PLAIN ENGLISH/.test(x)));
@@ -48,6 +48,12 @@ assert.ok(wordingChecks(crash + "\n\nUPDATE 2:37 PM: The unit now reports the fi
 assert.equal(wordingChecks(crash + "\n\nUPDATE 2:37 PM: The first unit on scene reports the fire is not under control." + foot).length, 0);
 for (const re of [/narrates the radio/, /Injuries were unknown/, /arrival alone/, /radio jargon/, /can cancel/]) assert.ok(radio.some((x) => re.test(x)), String(re));
 assert.equal(wordingChecks(crash + " Crews requested a medical helicopter for an adult male." + foot).length, 0);
+// "Crews report" in the summary is dispatch taken for a size-up (Flatwoods, post 2177); an UPDATE line may say it.
+const crewSlip = (t) => wordingChecks(crash + t + foot).some((x) => /credits crews in the summary/.test(x));
+assert.ok(crewSlip(" Crews report two vehicles overturned."));
+assert.ok(crewSlip(" The first unit on scene reports one vehicle in a ditch."));
+assert.ok(!crewSlip(" The caller reported two vehicles overturned. Crews requested a medical helicopter."));
+assert.ok(!crewSlip("\n\nUPDATE 6:51 PM: Crews report two vehicles overturned."));
 console.log("header ok");
 // A Possible Structure Fire whose body says fire was found in the building is flagged for a Working relabel (FIRE LABELS).
 let lc = w.slice(w.indexOf("const WORKING_FIRE_WORDS")); lc = lc.slice(0, lc.indexOf("\n}\n") + 3);
