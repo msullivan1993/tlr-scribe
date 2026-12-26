@@ -205,6 +205,14 @@ let count = links.length; await cron(); assert.equal(links.length, count, "each 
 await upd(no[1], "Crews confirm one person is trapped."); // a call that turns serious later is shared then
 { const p = await open(no[1]); await rv("save", { id: no[1], version: p.version, text: p.text.replace("Crash, Possible", "Crash with") }); }
 await cron(); assert.ok(shared(no[1]));
+{ // a helicopter line added to a live crash post shares it then; an added label (MAIN_SHARE_TYPES) needs none
+  const inj = await mk("🚗 Vehicle Crash with Injuries", "The driver had a head injury."), plain = await mk("🚗 Vehicle Crash", "Two people have unknown injuries.");
+  await cron(); assert.equal(shared(inj), null);
+  await upd(inj, "Crews requested a medical helicopter, and Air Evac is responding."); await cron(); assert.ok(shared(inj), "helicopter requested later");
+  const inj2 = await mk("🚗 Vehicle Crash with Injuries"); await cron(); assert.equal(shared(inj2), null);
+  env.MAIN_SHARE_TYPES = "Working Structure Fire; Vehicle Crash with Injuries; helicopter"; await cron();
+  assert.ok(shared(inj2)); assert.equal(shared(plain), null); delete env.MAIN_SHARE_TYPES;
+}
 await rv("shareremove", { id: yes[0] }); count = links.length; await cron(); assert.equal(links.length, count, "a removed share stays removed");
 failWith = 500; const lost = await mk("🔥 Working Structure Fire"); await cron(); failWith = 0; await cron();
 assert.equal(shared(lost), null, "a failed automatic share is left to the owner"); assert.match((await open(lost)).share.error, /may already be on Facebook/);
