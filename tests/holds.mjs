@@ -43,4 +43,54 @@ await saved({ text: post(CRASH, "US 119") }, { ...env, AUTO_POST: "off" });
 // An auto-post is scheduled as before; one the Worker holds itself is saved with its own answer.
 assert.equal((await create({ text: post(CRASH, "US 119"), auto_post_minutes: 10 })).state, "scheduled");
 assert.match((await saved({ text: post(CRASH, "US 119", "Whitesburg, Letcher County, KY"), auto_post_minutes: 10 })).held, /AUTO_POST_COUNTIES/);
+
+// THE MAP BEFORE A LOCATION HOLD (2026-12-27): with map images set up, a crash or fire with no road needs heard, and a
+// heard address the map has refuses the hold. Made-up roads.
+let maps = {}, asked = [];
+globalThis.fetch = async (u) => {
+  u = new URL(String(u));
+  if (u.pathname !== "/locate") return new Response("{}");
+  const q = u.searchParams.get("q") || ""; asked.push(q);
+  const hit = Object.entries(maps).find(([k]) => q.toUpperCase().startsWith(k));
+  return Response.json(hit ? { found: true, lat: 38.1, lon: -82.1, exact: true, street_only: false, checked: true, county: "Pike County, KY", mode: u.searchParams.get("mode"), source: "Mapbox", ...hit[1] } : { found: false, area_only: true, lat: 37.5, lon: -82.5, name: "Pike County", mode: "county", county: "Pike County, KY", checked: true });
+};
+const menv = { ...env, IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png" };
+const heardOn = (body, ago = 5) => sq.prepare("INSERT INTO items (kind, created_at, body, status) VALUES ('alert', ?, ?, 'done')").run(Date.now() - ago * 60000, body);
+heardOn('📻 "HOUSE FIRE 259 UPPER TESTER CREEK, 259 UPPER TESTER CREEK, FOR A HOUSE FIRE"');
+maps = { "259 UPPER TESTER CREEK": { name: "259 Upper Tester Crk, Mapletown, Kentucky 41500, United States", town: "Mapletown" } };
+const bare = (over = {}) => ({ text: post(FIRE, "", "Pike County, KY"), hold: "location", note: "road not in file", ...over });
+const no = async (args, re) => { const n = count(); const r = await create(args, menv); assert.match(String(r), re, JSON.stringify(args)); assert.equal(count(), n); };
+await no(bare({ note: "" }), /send it again with heard/);
+await no(bare({ heard: "259 UPPER TESTER CREEK, 259 UPPER TESTER CREEK FOR A HOUSE FIRE" }), /location "200 block of Upper Tester Creek", town Mapletown .*mode "block" with lat 38\.10000 and lon -82\.10000/);
+await no(bare({ hold: "unclear", heard: "none", note: "259 UPPER TESTER CREEK garbled location" }), /The map has the address/);
+await no(bare({ hold: undefined, auto_post_minutes: 10, heard: "259 UPPER TESTER CREEK" }), /The map has the address/);
+// Two places in the county, then the answer that settles it.
+maps["259 UPPER TESTER CREEK"].also = ["259 Upper Tester Crk, Oaktown, Kentucky"];
+await no(bare({ heard: "259 UPPER TESTER CREEK" }), /more than one place .*Oaktown/);
+await saved(bare({ heard: "259 UPPER TESTER CREEK", note: "address in two places" }), menv);
+delete maps["259 UPPER TESTER CREEK"].also;
+await saved(bare({ heard: "259 UPPER TESTER CREEK", note: "map point outside the area" }), menv);
+// Saved: no address heard; one nobody said; not on the map; the map answers with another road; heard too long ago.
+await saved(bare({ heard: "none" }), menv);
+await saved(bare({ heard: "777 NOBODY SAID ROAD" }), menv);
+heardOn("RESPOND TO 12 MISSING HOLLOW AND 300 TESTER CREEK");
+heardOn("RESPOND TO 88 OLDCALL ROAD", 600);
+maps = { ...maps, "300 TESTER CREEK": { name: "300 Upper Tester Crk, Mapletown, KY" }, "88 OLDCALL ROAD": { name: "88 Oldcall Rd, Mapletown, KY" } };
+await saved(bare({ heard: "12 MISSING HOLLOW; 300 TESTER CREEK; 88 OLDCALL ROAD" }), menv);
+// Another road word counts only in the town that was given.
+heardOn("STRUCTURE FIRE 455 SAMPLE AVENUE MAPLETOWN");
+maps["455 SAMPLE AVENUE"] = { name: "455 SAMPLE RD, MAPLETOWN, KY, 41500", town: "Mapletown" };
+await saved(bare({ heard: "455 SAMPLE AVENUE" }), menv);
+await no(bare({ heard: "455 SAMPLE AVENUE, MAPLETOWN" }), /400 block of Sample Rd/);
+// A crash held for another reason that already has its location is not asked; sensitive never is.
+await saved({ text: post(CRASH, "US 119"), hold: "not_confirmed", image: { e: "🚗", l1: "CRASH", l3: "Pikeville, Pike Co, KY", mode: "town", q: "Pikeville, KY" } }, menv);
+await saved(bare({ hold: "sensitive", note: "" }), menv);
+// A header with an address on a town map: the Worker uses the address's own point.
+const imgOf = (id) => JSON.parse(sq.prepare("SELECT image FROM posts WHERE id = ?").get(id).image);
+maps["200 UPPER TESTER CREEK"] = { name: "200 Upper Tester Crk, Mapletown, KY", town: "Mapletown" };
+const town = { e: "🔥", l1: "FIRE", l3: "Mapletown, Pike Co, KY", mode: "town", q: "Mapletown, Pike County, KY" };
+const up = await saved({ text: post(FIRE, "200 block of Upper Tester Creek", "Mapletown, Pike County, KY"), hold: "not_confirmed", image: town }, menv);
+assert.deepEqual([imgOf(up.id).mode, imgOf(up.id).lat], ["block", "38.10000"]);
+const same = await saved({ text: post(FIRE, "US 119", "Mapletown, Pike County, KY"), hold: "not_confirmed", image: town }, menv);
+assert.equal(imgOf(same.id).mode, "town");
 console.log("holds ok");

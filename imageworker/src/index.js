@@ -198,8 +198,9 @@ function townsOf(q, l3) {
 function inTown(c, towns) { return [c.place, c.locality].some((t) => t && towns.includes(townKey(t))); }
 // The Census match is the address asked for: the same house number and every word of the street's name.
 const STREET_KINDS = /^(?:n|s|e|w|north|south|east|west|street|st|avenue|ave|road|rd|drive|dr|lane|ln|court|ct|boulevard|blvd|place|pl|circle|cir|highway|hwy|pike|way|terrace|ter|trail|trl|parkway|pkwy)$/;
+const WORD_ABBR = { crk: "creek", ck: "creek", br: "branch", fk: "fork", frk: "fork", holw: "hollow", rdg: "ridge", mtn: "mountain", hl: "hill", hts: "heights" };
 function sameAddress(q, name) {
-  const words = (t) => String(t).split(",")[0].toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/);
+  const words = (t) => String(t).split(",")[0].toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/).map((w) => WORD_ABBR[w] || w);
   const a = words(q), b = words(name);
   return a[0] === b[0] && a.slice(1).filter((w) => !STREET_KINDS.test(w)).every((w) => b.includes(w));
 }
@@ -349,6 +350,9 @@ export default {
       if (r.pick) {
         const newMode = r.streetOnly && (mode === "pin" || mode === "block") ? "road" : mode;
         return Response.json({ found: true, lat: r.pick.lat, lon: r.pick.lon, name: r.pick.name, source: r.pick.source, mode: newMode,
+          // The same house number and street elsewhere in the county (another town), so the scribe can choose.
+          // For a street alone, another street of that name over 5 km away.
+          also: ["address", "street"].includes(r.pick.type) ? uniq((r.candidates || []).filter((c) => c.type === r.pick.type && c.inCounty === true && sameAddress(c.name, r.pick.name) && sameAddress(r.pick.name, c.name) && metersApart(c, r.pick) > (c.type === "address" ? 1500 : 5000)).map((c) => c.name)).slice(0, 3) : [],
           exact: r.pick.type === "address", street_only: !!r.streetOnly, county, checked: !!want,
           // The community (or else the post office town) the map puts this point in, for a post whose place has no town.
           town: r.pick.locality || r.pick.place || "" });

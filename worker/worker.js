@@ -5469,6 +5469,129 @@ function draftHoldRefusal(env, text, img, hold, note) {
   return null;
 }
 
+// THE MAP BEFORE A LOCATION HOLD (owner 2026-12-27: a Lincoln WV house fire at "259 UPPER BIG CREEK", said twice on two
+// pages, sat as a draft with a county map because the road file has only Big Creek Road; the review page's own lookup
+// found the address in one search, but no run had asked it). A crash or fire about to be held over its location, or
+// saved with no location, must say which words the radio used (heard). The Worker looks each address or road up inside
+// the county, and when the map has it, the draft is refused with the location, town and point to use. The words must be
+// in the saved traffic, so a guess is never looked up. Off when the image Worker is not set up.
+const ADDR_ABBR = { crk: "creek", ck: "creek", br: "branch", brnch: "branch", fk: "fork", frk: "fork", holw: "hollow", holler: "hollow", hollar: "hollow", rdg: "ridge", mtn: "mountain", hl: "hill", hls: "hills", vly: "valley", spg: "spring", spgs: "springs", brg: "bridge", crst: "crest", lk: "lake", pt: "point", mdw: "meadow", mdws: "meadows", est: "estates", ests: "estates", hts: "heights", rd: "road", st: "street", ave: "avenue", av: "avenue", dr: "drive", ln: "lane", ct: "court", cir: "circle", blvd: "boulevard", pl: "place", ter: "terrace", terr: "terrace", trl: "trail", pkwy: "parkway", hwy: "highway", rte: "route", n: "north", s: "south", e: "east", w: "west" };
+const ADDR_KIND = /^(road|street|avenue|drive|lane|court|circle|boulevard|place|terrace|trail|parkway|way|pike|highway|north|south|east|west)$/;
+const ADDR_ROADWORD = /\b(road|rd|street|avenue|ave|drive|lane|court|circle|boulevard|place|terrace|trail|parkway|way|pike|highway|hwy|creek|branch|fork|hollow|holler|ridge|run|loop|hill)$/i;
+const ADDR_STOP = /^(for|on|in|at|off|near|across|and|to|with|from|by|respond|responding|responds|reference|residential|structure|house|vehicle|brush|possible|cross|between|just|caller|advised|is|its|there|time|station|repeat|repeating|going|be|will|second|tone|area|apartment|apt|unit|lot|trailer|garbled|not|unverified|unlisted|said|heard|is)$/i;
+const ADDR_ROUTE = /^(us|ky|wv|sr|cr|tr|route|rt|highway|hwy|road)$/i;
+const addrWords = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/).filter(Boolean).map((w) => ADDR_ABBR[w] || w);
+function heardAddresses(heard) {
+  const out = [];
+  for (const part of String(heard || "").split(/[\n;|]+/)) {
+    const [first, ...rest] = part.replace(/["“”]/g, "").split(",");
+    const m = /(?:^|\s)(\d{1,5})\s+([A-Za-z].*)$/.exec(first);
+    const words = (m ? m[2] : first).trim().split(/\s+/);
+    const keep = [];
+    for (const w of words) {
+      if (ADDR_STOP.test(w) || keep.length >= 6) break;
+      if (/^\d/.test(w) && !(keep.length && ADDR_ROUTE.test(keep[keep.length - 1]))) break;
+      keep.push(w);
+    }
+    const street = keep.join(" ").replace(/[^A-Za-z0-9' -]/g, "").trim();
+    if (!/[A-Za-z]{3}|\d/.test(street) || (!m && !ADDR_ROADWORD.test(street))) continue;
+    const a = { num: m ? m[1] : "", street, town: String(rest[0] || "").trim().slice(0, 40) };
+    if (!out.some((x) => x.num === a.num && x.street.toLowerCase() === a.street.toLowerCase())) out.push(a);
+  }
+  return out.slice(0, 3);
+}
+// The map's street is the one said: every word of the name, both ways ("Big Creek" is not "Upper Big Creek"). kind =
+// the road word or direction agrees too ("Kendall Avenue" is not "Kendall Road").
+function sameStreet(said, found) {
+  const a = addrWords(said), b = addrWords(String(found || "").split(",")[0]).filter((w, i, all) => !(i === 0 && /^\d+$/.test(w) && all.length > 1));
+  const core = (l) => { const c = l.filter((w) => !ADDR_KIND.test(w)); return (c.length ? c : l).slice().sort().join(" "); };
+  if (core(a) !== core(b)) return null;
+  const kinds = (l) => l.filter((w) => ADDR_KIND.test(w));
+  const ka = kinds(a), kb = kinds(b);
+  return { kind: ka.every((w) => kb.includes(w)) || !kb.length };
+}
+async function mapAddress(env, a, county, town) {
+  const m = /^\s*(.+?)\s+(?:County|Co)\.?\s*,\s*([A-Za-z]{2})\s*$/.exec(String(county || ""));
+  if (!m) throw new Error('county is required, like "Lincoln County, WV"');
+  if (!env.IMAGE_BASE || !env.IMAGE_KEY) throw new Error("map lookups are not set up on this Worker");
+  const near = a.town || town || "", said = `${a.num ? a.num + " " : ""}${a.street}`;
+  const u = new URL(String(env.IMAGE_BASE));
+  u.pathname = u.pathname.replace(/[^/]*$/, "locate");
+  u.search = "";
+  u.searchParams.set("q", near ? `${said}, ${near}, ${m[2].toUpperCase()}` : said);
+  u.searchParams.set("l3", `${near ? near + ", " : ""}${m[1]} Co, ${m[2].toUpperCase()}`);
+  u.searchParams.set("mode", a.num ? "block" : "road");
+  u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
+  const r = await imageFetch(env, u, 25000);
+  const d = r.ok ? safeParse(await r.text()) : null;
+  if (!d || typeof d.found !== "boolean") throw new Error(`map check unavailable (${r.status})`);
+  const none = { said, found: false };
+  if (!d.found || !d.checked) return none;
+  const same = sameStreet(a.street, d.name);
+  if (!same) return { ...none, nearest: d.name };
+  const sameTown = !!near && String(d.town || "").toLowerCase() === near.toLowerCase();
+  // Another road word counts only in the town dispatch or the paged department gave.
+  if (!same.kind && !sameTown) return { ...none, nearest: d.name };
+  const numbered = !!(a.num && d.exact && !d.street_only && String(d.name).trim().startsWith(a.num + " "));
+  const n = Number(a.num), street = same.kind ? a.street : String(d.name).split(",")[0].replace(/^\d+\s+/, "");
+  const title = street.toLowerCase().replace(/(^|[\s-])([a-z])/g, (x, s, c) => s + c.toUpperCase()).replace(/\b(Us|Ky|Wv|Sr|Cr|Tr)\b/g, (x) => x.toUpperCase());
+  return { said, found: true, exact_number: numbered, map_name: d.name, town: d.town || undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: numbered ? "block" : "road",
+    location: numbered ? `${n < 100 ? "0-100" : Math.floor(n / 100) * 100} block of ${title}` : title, ...(!sameTown && Array.isArray(d.also) && d.also.length ? { also: d.also } : {}) };
+}
+async function saidOnRadio(db, a, now) {
+  const flat = (t) => ` ${String(t).toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim()} `;
+  const want = ` ${flat(`${a.num} ${a.street}`).trim()} `;
+  const word = a.num || a.street.split(/\s+/).sort((x, y) => y.length - x.length)[0];
+  const rows = (await db.prepare("SELECT body FROM items WHERE created_at > ?1 AND body LIKE ?2 ORDER BY id DESC LIMIT 300").bind(now - 3 * 3600000, `%${word}%`).all()).results || [];
+  return rows.some((r) => flat(r.body).includes(want));
+}
+// The header prints an address or road but the image is only a town or county map (2026-12-27, post 2276: "300 block of
+// Hudson Branch Road" went out on a map of the town): the Worker looks the header's own location up and uses it.
+// Route numbers keep the map sent (a route has no one point), and so does a road the map puts in another town.
+async function pointFromHeader(env, img, text) {
+  if (!img || img.pts || !["town", "county"].includes(img.mode) || !env.IMAGE_BASE || !env.IMAGE_KEY) return img;
+  const d = imageFromHeader(text);
+  if (!d || !["block", "pin", "road"].includes(d.mode)) return img;
+  const parts = text.split("\n")[0].split(" · ").map((x) => x.trim());
+  const place = /^(?:(.+?), )?([^,]+? (?:County|Parish|Borough), [A-Z]{2})$/.exec(parts[parts.length - 2]);
+  const m = /^(?:(\d+)[A-Za-z]? )?(.+)$/.exec(d.q.split(",")[0].trim());
+  if (!place || !m || /\d/.test(m[2]) || / (and|&|at) /i.test(m[2]) || (!m[1] && !HOLD_ROAD.test(m[2]))) return img;
+  const town = / Township$/.test(place[1] || "") ? "" : place[1] || "";
+  try {
+    const f = await mapAddress(env, { num: m[1] || "", street: m[2], town }, place[2]);
+    if (!f.found || f.also || (!f.exact_number && String(f.town || "").toLowerCase() !== town.toLowerCase())) return img;
+    const out = { ...img, mode: f.exact_number ? d.mode : "road", q: d.q, lat: f.lat, lon: f.lon };
+    delete out.z;
+    return out;
+  } catch (e) { console.warn("point from header", String(e)); return img; }
+}
+async function mapBeforeHold(env, db, text, hold, note, heard, now, asked) {
+  if (!imagesOn(env) || !env.IMAGE_KEY || !env.IMAGE_BASE) return null;
+  const parts = text.split("\n")[0].split(" · ").map((x) => x.trim());
+  if (parts.length < 3 || !HOLD_TYPE.test(parts[0]) || /^dry run/i.test(note)) return null;
+  const why = String(hold || "").trim().toLowerCase(), loc = parts.length >= 4 ? parts.slice(1, -2).join(" · ") : "";
+  const overRoad = why === "location" || HOLD_ROAD_NOTE.test(note);
+  if (why === "sensitive" || (loc && (asked || !overRoad)) || /\b(two places|map point outside)\b/i.test(note)) return null;
+  const place = /^(?:(.+?), )?([^,]+? (?:County|Parish|Borough), [A-Z]{2})$/.exec(parts[parts.length - 2]);
+  if (!place) return null;
+  if (!String(heard || "").trim())
+    return `Nothing was saved. This ${loc ? "crash or fire is held over its location" : "crash or fire has no location in its header"}, so the Worker checks the map first: send it again with heard = the house number and road, or the road, exactly as the radio said it ("259 UPPER BIG CREEK"; several separated by ";", a town after a comma: "147 CRANEY ROAD, OCEANA"). Look at every line of the call, all channels. Send heard "none" only if no line gave a road or address.`;
+  for (const a of heardAddresses(`${heard};${note}`)) {
+    // The longest start of it that was said: words after the name ("... garbled", "... fully involved") fall away.
+    let said = false;
+    while (!(said = await saidOnRadio(db, a, now).catch(() => false)) && a.num && a.street.includes(" ")) a.street = a.street.replace(/\s+\S+$/, "");
+    if (!said) continue;
+    let f = null;
+    try { f = await mapAddress(env, a, place[2], place[1]); } catch (e) { console.warn("map before hold", String(e)); continue; }
+    if (!f.found) continue;
+    if (loc.toLowerCase().includes(f.location.toLowerCase())) continue; // already written
+    const point = `location "${f.location}"${f.town ? `, town ${f.town} (unless the radio named another)` : ""}, image mode "${f.mode}" with lat ${f.lat} and lon ${f.lon}`;
+    if (f.also) return `Nothing was saved. The map has "${f.said}" in more than one place in ${place[2]}: ${f.map_name}; ${f.also.join("; ")}. Use the one in or beside the paged department's area (for the first: ${point}) and send it again, with auto_post_minutes if the incident meets AUTO-POST. Only if nothing tells them apart, send it with hold "location" and the note "address in two places".`;
+    return `Nothing was saved. The map has the address the radio gave, so the location is verified (ROAD CHECK 3): "${f.said}" = ${f.map_name}. Write ${point}. If the incident meets AUTO-POST, send it again with auto_post_minutes; if something other than the location holds it, send it with this location and that hold. Only when that point is clearly outside the paged department's area, use hold "location" with the note "map point outside the area".`;
+  }
+  return null;
+}
+
 // --- Notifications for D1 posts ---------------------------------------------
 function postLink(env, id) {
   return env.REVIEW_URL ? `${String(env.REVIEW_URL).replace(/\/+$/, "")}/review#post-${id}` : undefined;
@@ -6021,6 +6144,7 @@ const POST_TOOLS = [
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
       hold: { type: "string", enum: HOLD_REASONS, description: "Why a crash or fire is a draft and not an auto-post: not_confirmed = no CONFIRMED condition is met; location = no listed or STRONG road, block or intersection, and no clearly named business or landmark (one needs no road); sensitive = SENSITIVE, SERIOUS (when those stay drafts) or a person struck by a train; category = its category is not auto; unclear = it is doubtful that it happened, or two incidents may be mixed." },
+      heard: { type: "string", description: "For a crash or fire held over its location, or with no location in its header: the house number and road exactly as the radio said it (\"259 UPPER BIG CREEK\"; several separated by \";\", a town after a comma), or \"none\". The Worker looks it up on the map and refuses the hold when the map has it." },
       note: { type: "string", description: "With hold: the detail, in a few words. DRY RUN: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history." },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" }, pts: { type: "string", description: "Storm roundups only, with mode \"pins\": \"<lat>,<lon>;<lat>,<lon>~\", one per bullet; \"<community>, <County> County, <ST>~\" when only the community is known." } } },
     } },
@@ -6032,6 +6156,11 @@ const POST_TOOLS = [
       id: { type: "integer" }, version: { type: "integer" }, text: { type: "string" }, note: { type: "string" },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" }, pts: { type: "string", description: "Storm roundups only, with mode \"pins\": \"<lat>,<lon>;<lat>,<lon>~\", one per bullet; \"<community>, <County> County, <ST>~\" when only the community is known." } } },
     } },
+  },
+  {
+    name: "map_address",
+    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. found false = not on the map; nearest is only what the map offered instead.",
+    inputSchema: { type: "object", required: ["address", "county"], properties: { address: { type: "string" }, county: { type: "string" }, town: { type: "string" } } },
   },
   {
     name: "post_supersede",
@@ -6059,6 +6188,11 @@ const POST_TOOLS = [
 
 async function postTool(name, a, env) {
   if (name === "post_stats") return a.probe ? await insightsProbe(env) : await postStats(env, a);
+  if (name === "map_address") {
+    const list = heardAddresses(a.address);
+    if (!list.length) throw new Error('address needs a house number and road, or a road ("259 UPPER BIG CREEK", "LOWER FALLS ROAD")');
+    return await mapAddress(env, list[0], a.county, String(a.town || "").trim());
+  }
   const db = await postsDb(env);
   const now = Date.now();
   if (name === "post_list") {
@@ -6071,7 +6205,7 @@ async function postTool(name, a, env) {
     const text = applyFooter(env, tidyPostText(String(a.text || "").trim()));
     if (!text) throw new Error("text is required");
     const fill = fillImage(env, cleanImage(a.image), text);
-    const { img, note: mapNote0 } = await locateImage(env, cleanImage(fill.img), text);
+    const { img, note: mapNote0 } = await locateImage(env, await pointFromHeader(env, cleanImage(fill.img), text), text);
     const mapNote = fill.filled ? `${mapNote0 || "image"} (lines or place filled by the Worker from the header: check them, and send a better image with post_update if they are wrong)` : mapNote0;
     let mins = Number(a.auto_post_minutes);
     let scheduled = Number.isFinite(mins) && mins > 0;
@@ -6101,6 +6235,8 @@ async function postTool(name, a, env) {
     const asked = Number.isFinite(Number(a.auto_post_minutes)) && Number(a.auto_post_minutes) > 0;
     const refusal = asked ? null : draftHoldRefusal(env, text, img, a.hold, note);
     if (refusal) throw new Error(refusal);
+    const onMap = await mapBeforeHold(env, db, text, a.hold, note, a.heard, now, asked);
+    if (onMap) throw new Error(onMap);
     // The duplicate check and the save are one step for overlapping runs: the row goes in only if no post was added
     // since the check (MAX(id) unchanged); otherwise the check runs again, now seeing the other run's post.
     const incidentId = a.incident_id == null ? null : Number(a.incident_id);
@@ -6163,7 +6299,7 @@ async function postTool(name, a, env) {
       } else if (a.image && typeof a.image === "object") {
         // Saved, then swapped on Facebook (posts made with an attached photo). Older posts keep their photo and
         // the owner replaces it by hand from the review page.
-        const { img, note } = await locateImage(env, mergeImage(a.image), text);
+        const { img, note } = await locateImage(env, await pointFromHeader(env, mergeImage(a.image), text), text);
         const val = img ? JSON.stringify(img) : null;
         if (val !== row.image) {
           // The same guards as a live text edit: content checks on the new image text, and the hourly limit.
@@ -6179,7 +6315,7 @@ async function postTool(name, a, env) {
     } else if (["draft", "scheduled", "failed"].includes(cur.state)) {
       const fields = { text };
       let img;
-      if (a.image && typeof a.image === "object") ({ img, note: mapNote } = await locateImage(env, mergeImage(a.image), text));
+      if (a.image && typeof a.image === "object") ({ img, note: mapNote } = await locateImage(env, await pointFromHeader(env, mergeImage(a.image), text), text));
       if (img === undefined && imagesOn(env)) {
         // A draft still missing its image (or some of its lines) gets them from the new header.
         const old = safeParse(cur.image || "null");

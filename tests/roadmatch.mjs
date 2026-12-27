@@ -62,6 +62,9 @@ try {
   // Two listed creek roads share the sound: still not "same sound".
   r = run("HOUSE FIRE AT 1217 TARRVER CREEK ROAD");
   assert.doesNotMatch(r, /same sound/, r);
+  // 2026-12-27 Lincoln WV: "259 UPPER <listed creek>" offered only other creeks. It is the listed road's upper stretch.
+  for (const t of ["HOUSE FIRE 259 UPPER FERNVILLE TOLBY REPEAT 259 UPPER FERNVILLE TOLBY FOR A HOUSE FIRE", "259 LOWER TARVER CREEK ROAD"])
+    assert.match(run(t), /-> (Fernville-Tolby Road|Tarver Creek Road) .*STRONG  \(its upper or lower stretch/, t + "\n" + run(t));
   console.log("roadmatch ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

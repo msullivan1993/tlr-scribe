@@ -383,6 +383,14 @@ def match(slug, text, top=3):
                 verdict = "POSSIBLE"
             lines.append(f'  -> {name}  score {min(sc, 1.0):.2f}  {verdict}' + (f"  ({'; '.join(why)})" if why else ""))
         top_score = min(best[0][0], 1.0) if best else 0
+        # UPPER/LOWER STRETCH of a listed road on its own (2026-12-27, Lincoln WV: "259 UPPER BIG CREEK", the map has only
+        # Big Creek Road; the matcher offered Bear Creek and Upton Creek). The file's point can be miles off the stretch.
+        base = _upper_lower(f"{heard} {suf}" if suf else heard)
+        stretch = next((n for n, c, _ in roads if base and base in (c.replace("-", " "), n.upper().replace("-", " "))), None)
+        if stretch:
+            top_score = 1.0
+            lines = [f'  -> {stretch}  score 1.00  STRONG  (its upper or lower stretch: write the name as it was said, '
+                     'and place it with map_address, not with the road file\'s point)'] + [x for x in lines if f"-> {stretch} " not in x]
         if not suf and not lines:
             continue  # words after a house number that sound like no road: a business or a name, not news
         prev = by_anchor.get(anchor)
