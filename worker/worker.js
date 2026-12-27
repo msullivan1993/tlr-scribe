@@ -212,6 +212,7 @@
  *                       no saved map point when it comes due becomes a draft instead (no switch turns this off).
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
  *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
+ *   DUPLICATE_POST_MINUTES (30)  post_create refuses a second post for the same kind of call on the same road and county this soon after the first (0 = off).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
  *                       matched against the post's first line. Default none.
  *   AUTO_POST_COUNTIES  The opposite: when set (same form), ONLY these counties may auto-post; every other county stays a
@@ -5399,6 +5400,62 @@ const HOLD_REASONS = ["not_confirmed", "location", "sensitive", "category", "unc
 const HOLD_TYPE = /\b(Crash|Rollover|(Pedestrian|Bicyclist|Cyclist) Struck|Fire)\b(?! Alarm)/i;
 const HOLD_ROAD = /\b(road|street|avenue|lane|drive|boulevard|highway|route|parkway|turnpike|pike|court|circle|terrace|trail|bypass)\b|\b(US|KY|WV|SR|CR|TR)[ -]?\d|\bI-\d/i;
 const HOLD_ROAD_NOTE = /\b(roadmatch|sound-?alike|cross road|(road|street|location|intersection)\b.{0,40}\b(unverified|not verified|garbled|misheard|web|unlisted|not listed|not in (the )?file))\b|\b(unverified|garbled|misheard|web)[- ](match|road|street|location)\b/i;
+// DUPLICATE POSTS (2026-12-26: a main run and an urgent run each scheduled a post for one crash in the same minute;
+// each had checked post_list before the other saved). post_create refuses a second post for the same kind of call on
+// the same road in the same county within DUPLICATE_POST_MINUTES (default 30, 0 = off) of the first.
+const DUP_ROAD = /^(?:.*\s)?(road|street|avenue|lane|drive|boulevard|highway|parkway|turnpike|pike|court|circle|terrace|trail|bypass|way|place|alley|loop|expressway|fork|creek|branch|hollow)$/i;
+const DUP_TOWN_STREET = /\b(street|avenue|alley)$/;
+function dupKind(label) {
+  const t = String(label || "").replace(/^[^\p{L}\p{N}]+/u, "").toLowerCase();
+  if (/\b(crash|collision|rollover|struck)\b/.test(t)) return "crash";
+  if (/\balarm\b/.test(t)) return "alarm";
+  if (/\bvehicle fire\b/.test(t)) return "vehicle fire";
+  if (/\b(fire|smoke)\b/.test(t)) return "fire";
+  if (/\b(shots fired|shooting|stabbing)\b/.test(t)) return "shooting";
+  return t.split(/,| with /)[0].replace(/^(possible|reported)\s+/, "").trim();
+}
+// The roads a header's location names, the incident's own road first, in one spelling ("US Route 60" = "US 60").
+function dupRoads(loc) {
+  const out = [];
+  const pieces = String(loc || "").split(/ · |[,()/]|\s(?:and|at|near|from|between|to|in front of|off of|off|just|past|before|(?:north|south|east|west) of)\s/i);
+  for (const piece of pieces) {
+    const t = piece.trim().replace(/^\d+(?:-\d+)? block of\s+/i, "").replace(/^(?:the|on)\s+/i, "");
+    const int = /\b(?:I-?|Interstate )\s?(\d+)\b/i.exec(t);
+    const num = /\b(US|KY|WV|OH|VA|SR|CR|TR|State|County|Township)?\s?-?(?:(?:State |County |Township )?(?:Route|Highway|Road)\s)?(\d+)\b(?! block)/i.exec(t);
+    let key = "";
+    if (int) key = `i ${int[1]}`;
+    else if (num && (num[1] || /\b(route|highway)\s\d/i.test(t))) {
+      const words = t.slice(0, num.index + num[0].length).toLowerCase();
+      const kind = /\bus\b/.test(words) ? "us" : /\b(cr|county)\b/.test(words) ? "county" : /\b(tr|township)\b/.test(words) ? "township" : "state";
+      key = `${kind} ${num[2]}`;
+    } else if (DUP_ROAD.test(t)) key = t.toLowerCase().replace(/^\d+[a-z]?\s+(?=\S+\s)/, "").replace(/^(north|south|east|west)\s+(?=\S+\s)/, "");
+    if (key && !out.includes(key)) out.push(key);
+  }
+  return out;
+}
+function dupKey(text) {
+  const parts = String(text || "").split("\n")[0].split(" · ").map((x) => x.trim());
+  if (parts.length < 4 || IMG_NO_FILL.test(parts[0])) return null;
+  const pm = /^(?:(.+?), )?([^,]+?) (?:County|Parish|Borough), ([A-Z]{2})$/.exec(parts[parts.length - 2]);
+  const loc = parts.slice(1, -2).join(" · ");
+  const roads = dupRoads(loc);
+  if (!pm || !roads.length) return null;
+  const mm = /\b(?:MM|mile marker)\s*(\d+(?:\.\d+)?)/i.exec(loc);
+  return { kind: dupKind(parts[0]), town: (pm[1] || "").toLowerCase(), county: `${pm[2]}, ${pm[3]}`.toLowerCase(), roads, mm: mm ? Number(mm[1]) : null };
+}
+function sameCall(a, b) {
+  if (!a || !b || a.kind !== b.kind || a.county !== b.county) return false;
+  if (a.mm != null && b.mm != null && Math.abs(a.mm - b.mm) > 2) return false; // clearly two places on one highway
+  // One post's own road is named in the other. A town street of the same name in another town is another street.
+  const road = b.roads.includes(a.roads[0]) ? a.roads[0] : a.roads.includes(b.roads[0]) ? b.roads[0] : null;
+  return !!road && !(DUP_TOWN_STREET.test(road) && a.town && b.town && a.town !== b.town);
+}
+// The post a new one would repeat, or null. replaces: the incident whose private draft the new auto-post takes over
+// (AUTO-POST, EXISTING private draft), which is no duplicate.
+function duplicateOf(key, rows, replaces) {
+  if (!key) return null;
+  return rows.find((r) => !(replaces != null && r.state === "draft" && r.incident_id === replaces) && sameCall(key, dupKey(r.text))) || null;
+}
 function draftHoldRefusal(env, text, img, hold, note) {
   if (String(env.AUTO_POST || "off").toLowerCase() !== "on") return null;
   const parts = text.split("\n")[0].split(" · ").map((x) => x.trim());
@@ -5960,7 +6017,7 @@ const POST_TOOLS = [
   },
   {
     name: "post_create",
-    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). A crash or fire left a draft in a county that may auto-post needs hold; \"location\" is refused when the header prints a road. text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, or pts for a storm roundup, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
+    description: "Create a private draft (default) or, only for an incident that meets AUTO-POST, a scheduled auto-post (auto_post_minutes = AUTO_POST_DELAY_MINUTES). A crash or fire left a draft in a county that may auto-post needs hold; \"location\" is refused when the header prints a road. A second post for the same kind of call on the same road and county within 30 minutes is refused and names the first: add to that one. text is the complete post. image is the map image parameters (e, l1, l2, l3, mode, q or lat+lon, or pts for a storm roundup, optional z), never a URL. incident_id links the tracking record. Leave nothing out of image: a missing image or line is filled from the header, and an auto-post without a map point becomes a draft when due (map_warning). Returns id and version, and with a q image also image: where the map landed (the point is saved as lat/lon) or 'map NOT FOUND' with how to fix it (post_update with a better q or lat/lon). With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
       hold: { type: "string", enum: HOLD_REASONS, description: "Why a crash or fire is a draft and not an auto-post: not_confirmed = no CONFIRMED condition is met; location = no listed or STRONG road, block or intersection, and no clearly named business or landmark (one needs no road); sensitive = SENSITIVE, SERIOUS (when those stay drafts) or a person struck by a train; category = its category is not auto; unclear = it is doubtful that it happened, or two incidents may be mixed." },
@@ -6044,9 +6101,25 @@ async function postTool(name, a, env) {
     const asked = Number.isFinite(Number(a.auto_post_minutes)) && Number(a.auto_post_minutes) > 0;
     const refusal = asked ? null : draftHoldRefusal(env, text, img, a.hold, note);
     if (refusal) throw new Error(refusal);
-    const r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, 'bot') RETURNING *`)
-      .bind(a.incident_id == null ? null : Number(a.incident_id), scheduled ? "scheduled" : "draft", text, img ? JSON.stringify(img) : null, scheduled ? now + mins * 60000 : null, now).first();
+    // The duplicate check and the save are one step for overlapping runs: the row goes in only if no post was added
+    // since the check (MAX(id) unchanged); otherwise the check runs again, now seeing the other run's post.
+    const incidentId = a.incident_id == null ? null : Number(a.incident_id);
+    const dupMin = String(env.DUPLICATE_POST_MINUTES ?? "").trim() === "0" ? 0 : envNum(env, "DUPLICATE_POST_MINUTES", 30);
+    const key = dupMin > 0 ? dupKey(text) : null;
+    let r = null;
+    for (let i = 0; i < 5 && !r; i++) {
+      const seen = Number((await db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM posts").first()).n);
+      if (key) {
+        const rows = (await db.prepare("SELECT id, state, version, text, incident_id FROM posts WHERE created_at > ?1 AND state IN ('draft', 'scheduled', 'publishing', 'published', 'failed') ORDER BY id")
+          .bind(now - dupMin * 60000).all()).results || [];
+        const d = duplicateOf(key, rows, asked ? incidentId : null);
+        if (d) throw new Error(`Nothing was saved: post ${d.id} (${d.state}${d.incident_id == null ? "" : `, incident ${d.incident_id}`}) is already up for the same kind of call on the same road: "${d.text.split("\n")[0]}". Read it with post_list and add only what it lacks with post_update (step 4B). If you made a tracking record for this post, move its details to that post's record and incident_end yours. If the radio clearly shows a separate call, leave that post alone and log "not posted, second call near post ${d.id}: <what was heard>". Do not reword the header to get past this.`);
+      }
+      r = await db.prepare(`INSERT INTO posts (incident_id, state, text, image, auto_post_at, created_at, updated_at, version, last_by)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, 'bot' WHERE (SELECT COALESCE(MAX(id), 0) FROM posts) = ?7 RETURNING *`)
+        .bind(incidentId, scheduled ? "scheduled" : "draft", text, img ? JSON.stringify(img) : null, scheduled ? now + mins * 60000 : null, now, seen).first();
+    }
+    if (!r) throw new Error("Nothing was saved: other posts were being saved at the same moment. Send it again.");
     await savePostVersion(db, r.id, 1, "bot", text, (scheduled ? `auto-post in ${mins} min` : held ? `draft (auto-post held by Worker: ${held})` : "draft") + (!asked && a.hold ? ` · hold: ${String(a.hold).slice(0, 30)}` : "") + (note ? ` · ${note}` : ""));
     await notifyPost(env, r, "created", note);
     const noMap = scheduled ? mapHold(env, img) : null;
@@ -6237,6 +6310,7 @@ const SETTINGS = [
   stg("URGENT_AUTO_POST_DELAY_MINUTES", "Auto-posts", "int", "Fire and rescue delay (minutes)", "Structure fires, entrapments, water rescues and explosions wait this long instead of the delays above (crashes with an entrapment too). Empty = the usual delay.", { min: 1, max: 120 }),
   stg("AUTO_POST_MAX_PER_HOUR", "Auto-posts", "int", "Most auto-posts per hour", "Over the cap a due auto-post becomes a draft.", { def: "6", min: 0, max: 100 }),
   stg("AUTO_POST_MAX_PER_DAY", "Auto-posts", "int", "Most auto-posts per day", "", { def: "30", min: 0, max: 500 }),
+  stg("DUPLICATE_POST_MINUTES", "Auto-posts", "int", "Refuse a second post for the same kind of call on the same road (minutes, 0 = off)", "", { def: "30", min: 0, max: 240, advanced: true }),
   stg("AUTO_POST_MAX_AGE_MINUTES", "Auto-posts", "int", "Oldest incident that may auto-post (minutes)", "", { def: "60", min: 5, max: 1440, advanced: true }),
   stg("LIVE_EDIT_MAX_ADD", "Auto-posts", "int", "Bot edits to live posts: most characters added", "", { def: "700", min: 50, max: 5000, advanced: true }),
   stg("LIVE_EDIT_MAX_REMOVE", "Auto-posts", "int", "Bot edits to live posts: most characters removed", "Or 20% of the post if that is more.", { def: "400", min: 0, max: 5000, advanced: true }),

@@ -27,7 +27,7 @@ globalThis.fetch = async (u, init = {}) => {
   if (u.pathname === "/locate") return Response.json(answer);
   return new Response("{}");
 };
-const env = { DB, SEEN, MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png", CAMERA_IMAGES: "on" };
+const env = { DB, SEEN, MCP_SECRET: "s", DUPLICATE_POST_MINUTES: "0", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png", CAMERA_IMAGES: "on" };
 const mcp = async (name, args, e = env) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), e, {}); const j = await r.json(); const t = j.result.content[0].text; return j.result.isError ? "ERR " + t : JSON.parse(t); };
 const img = (id) => JSON.parse(sq.prepare("SELECT image FROM posts WHERE id = ?").get(id).image);
 const found = (lat, lon, mode = "pin") => ({ found: true, lat, lon, name: "x", source: "Census", mode, county: "Lawrence County, OH", checked: true });

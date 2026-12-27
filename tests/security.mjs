@@ -21,7 +21,7 @@ globalThis.fetch = async (u, init = {}) => {
   }
   return new Response("PNG");
 };
-const base = { DB, SEEN, MCP_SECRET: "s", FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok", IMAGE_KEY: "imgkey", IMAGE_BASE: "https://img.example/map.png", REVIEW_TOKEN: "rt", TLR_SECRET: "t" };
+const base = { DB, SEEN, MCP_SECRET: "s", DUPLICATE_POST_MINUTES: "0", FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok", IMAGE_KEY: "imgkey", IMAGE_BASE: "https://img.example/map.png", REVIEW_TOKEN: "rt", TLR_SECRET: "t" };
 let env = { ...base };
 const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); const t = j.result.content[0].text; return j.result.isError ? "ERR " + t : JSON.parse(t); };
 const cron = () => new Promise((res) => { const p = []; W.scheduled({}, { ...env, POLL: "off" }, { waitUntil: (x) => p.push(x) }); Promise.all(p).then(res); });

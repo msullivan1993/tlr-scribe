@@ -35,7 +35,7 @@ globalThis.fetch = async (u, init = {}) => {
   }
   return new Response("{}", { status: 200 });
 };
-const env = { DB, SEEN, AUTO_POST: "on", MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", POLL: "off",
+const env = { DB, SEEN, AUTO_POST: "on", MCP_SECRET: "s", DUPLICATE_POST_MINUTES: "0", REVIEW_TOKEN: "rt", TLR_SECRET: "t", POLL: "off",
   FB_PAGE_ID: "MAINPAGE", FB_PAGE_TOKEN: "tok-main", FB_PAGE_TITLE: "Tri-State",
   FB_PAGE_COUNTIES: "Boyd County, KY; Scioto County, OH; Lawrence County, OH",
   FB_PAGES: "seoh", FB_PAGE_ID_SEOH: "SEOHPAGE", FB_PAGE_TOKEN_SEOH: "tok-seoh", FB_PAGE_TITLE_SEOH: "Southeast Ohio",

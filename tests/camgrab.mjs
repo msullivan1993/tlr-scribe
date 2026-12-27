@@ -60,7 +60,7 @@ const imageWorker = { fetch: async (req) => {
   if (q.get("q") && !q.get("lat")) return Response.json({ found: true, lat: 38.41704, lon: -82.5115, name: "x", source: "Census", mode: "pin", county: "Lawrence County, OH", checked: true });
   return new Response("PNG", { headers: { "Content-Type": "image/png" } });
 } };
-const env = { DB, SEEN, MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png", IMAGE_WORKER: imageWorker, CAMERA_IMAGES: "on", FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok" };
+const env = { DB, SEEN, MCP_SECRET: "s", DUPLICATE_POST_MINUTES: "0", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png", IMAGE_WORKER: imageWorker, CAMERA_IMAGES: "on", FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok" };
 const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); const t = j.result.content[0].text; return j.result.isError ? "ERR " + t : JSON.parse(t); };
 const rv = async (path, body) => { const r = await W.fetch(new Request("https://x/review/api/" + path, { method: body ? "POST" : "GET", headers: { Cookie: "scribe_review=rt", "X-Scribe": "1", "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined }), env, {}); const ct = r.headers.get("Content-Type") || ""; return [r.status, ct.includes("json") ? await r.json() : await r.arrayBuffer()]; };
 const row = (id) => sq.prepare("SELECT * FROM posts WHERE id = ?").get(id);

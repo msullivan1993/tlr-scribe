@@ -11,7 +11,7 @@ const DB = { prepare: (sql) => stmt(sql), async batch(list) { for (const s of li
 const kv = new Map();
 const SEEN = { async get(k) { return kv.get(k) ?? null; }, async put(k, v) { kv.set(k, String(v)); }, async delete(k) { kv.delete(k); }, async list() { return { keys: [] }; } };
 globalThis.fetch = async () => new Response("{}");
-const env = { DB, SEEN, MCP_SECRET: "s", AUTO_POST: "on", AUTO_POST_COUNTIES: "Pike County, KY; Cabell County, WV" };
+const env = { DB, SEEN, MCP_SECRET: "s", AUTO_POST: "on", AUTO_POST_COUNTIES: "Pike County, KY; Cabell County, WV", DUPLICATE_POST_MINUTES: "0" };
 const create = async (args, e = env) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "post_create", arguments: args } }) }), e, {}); const j = await r.json(); const t = j.result.content[0].text; return j.result.isError ? "ERR " + t : JSON.parse(t); };
 const post = (label, loc, place = "Pikeville, Pike County, KY", body = "Pikeville FD is responding.") => `${label} · ${loc ? loc + " · " : ""}${place} · Dec 22, 2026, 12:28 PM\n\n${body}`;
 const count = () => sq.prepare("SELECT COUNT(*) AS n FROM posts").get().n;

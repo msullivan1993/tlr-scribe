@@ -21,7 +21,7 @@ globalThis.fetch = async (u, init = {}) => {
   if (u.host === "graph.facebook.com") { fb.push(u.pathname + " " + String(init.body || "")); return Response.json({ id: "P_1", post_id: "P_1" }); }
   return new Response("{}");
 };
-const env = { DB, SEEN, AUTO_POST: "on", MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png", FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok" };
+const env = { DB, SEEN, AUTO_POST: "on", MCP_SECRET: "s", DUPLICATE_POST_MINUTES: "0", REVIEW_TOKEN: "rt", TLR_SECRET: "t", IMAGE_KEY: "ik", IMAGE_BASE: "https://img.example/map.png", FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok" };
 const mcp = async (name, args) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), env, {}); const j = await r.json(); const t = j.result.content[0].text; return j.result.isError ? "ERR " + t : JSON.parse(t); };
 const img = (id) => JSON.parse(sq.prepare("SELECT image FROM posts WHERE id = ?").get(id).image || "null");
 const foot = "\n\nUnits responding.\n\nInformation is from live scanner transcriptions and may not be complete or accurate.";

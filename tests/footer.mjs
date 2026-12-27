@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 globalThis.fetch = async () => new Response(JSON.stringify({ success: true, id: "x" }));
 const NEW = "Information is summarized from live scanner radio transcriptions and may not be complete or accurate. This post may be updated automatically as new information comes in.\n🎧 Listen to live scanner traffic, get alerts, and more, starting at $4.99/mo ➜ scanner.example.com";
 const OLD = "Information is from live scanner transcriptions and may not be complete or accurate.\n🎧 Listen to live scanner traffic, receive alerts, see incidents on a map, and more ➜ scanner.example.com";
-const env = { DB, SEEN, FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok", MCP_SECRET: "s", REVIEW_TOKEN: "rt", TLR_SECRET: "t", POST_FOOTER: NEW.replace("\n", "\\n") };
+const env = { DB, SEEN, FB_PAGE_ID: "PAGE", FB_PAGE_TOKEN: "tok", MCP_SECRET: "s", DUPLICATE_POST_MINUTES: "0", REVIEW_TOKEN: "rt", TLR_SECRET: "t", POST_FOOTER: NEW.replace("\n", "\\n") };
 const mcp = async (name, args, e = env) => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), e, {}); const j = await r.json(); const t = j.result.content[0].text; try { return JSON.parse(t); } catch { return t; } };
 const head = "🔥 Structure Fire · 100 block of Main Street · Ashland, Boyd County, KY · Dec 17, 2026, 2:00 PM\n\nAshland FD is responding.";
 const c = await mcp("post_create", { text: head + "\n\n" + OLD });
