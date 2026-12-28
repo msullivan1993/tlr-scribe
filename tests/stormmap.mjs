@@ -99,6 +99,15 @@ for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS
   sq.prepare("UPDATE posts SET state = 'published', fb_id = 'publer:9', published_by = 'owner', published_at = 1 WHERE id = ?").run(ok.id);
   const v = sq.prepare("SELECT version FROM posts WHERE id = ?").get(ok.id).version;
   assert.equal((await mcp("post_update", { id: ok.id, version: v, text: joined })).state, "published");
+  // Twice the size limits of a single-incident post: about 1,000 characters out in one edit goes through, a wipe does not.
+  const bullets = (n) => Array.from({ length: n }, (_, i) => `• Oak Road ${"x".repeat(60)}${i}: stuck vehicle (7:10 PM)`).join("\n");
+  const long = joined.replace("• Oak Road: stuck vehicle (7:10 PM)", bullets(30));
+  sq.prepare("UPDATE posts SET text = ?, version = version + 1 WHERE id = ?").run(long, ok.id);
+  const lv = sq.prepare("SELECT version FROM posts WHERE id = ?").get(ok.id).version;
+  sq.prepare("INSERT INTO post_versions (post_id, version, by, text, note, at) VALUES (?, ?, 'owner', ?, '', 1)").run(ok.id, lv, long);
+  assert.match(await mcp("post_update", { id: ok.id, version: lv, text: long.replace(bullets(30), bullets(5)) }), /^ERR error: refused: .* removes? \d+ characters/);
+  const some = await mcp("post_update", { id: ok.id, version: lv, text: long.replace(bullets(30), bullets(18)) });
+  assert.equal(some.state, "published", JSON.stringify(some));
   for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "AUTO_POST_COUNTIES", "STORM_AUTO_POST", "IMAGES"]) delete env[k];
 }
 // The review page's preview passes the points on to the image Worker.

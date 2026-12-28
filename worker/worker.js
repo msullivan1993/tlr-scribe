@@ -226,6 +226,7 @@
  *   LIVE_EDIT_MAX_PER_HOUR (3), LIVE_EDIT_TOTAL_ADD (1500), LIVE_EDIT_TOTAL_REMOVE (600, or 35%)  Limits over
  *                       all the bot's edits to one live post: per hour, and in total since a person last
  *                       approved its text (the published version or the owner's latest edit).
+ *                       A storm roundup gets twice each size limit, and three times LIVE_EDIT_TOTAL_ADD.
  *   PRAYERS             "on" to turn on the 🙏 prayer tracker, a just-for-fun count of "prayers" comments on your
  *                       posts (needs pages_read_user_content). Default off: no tab, no Facebook comment reads.
  *   PRAYER_EVERY_MINUTES (15), PRAYER_DAYS (3)  How often it checks and how far back posts are recounted.
@@ -5232,11 +5233,15 @@ function liveDiff(oldText, newText) {
   flush(rem, add);
   return { removed, added };
 }
+// A storm roundup is rewritten as the storm goes on (a bullet per call, merged duplicates, corrected locations), so each
+// of these limits is twice as wide for it, and the total it may grow by three times (owner 2026-12-27, live post 2301).
+const roundupRoom = (text) => (ROUNDUP.test(String(text)) ? 2 : 1);
 function checkLiveEdit(env, oldText, newText) {
   const a = String(oldText), b = String(newText);
   const { removed, added } = liveDiff(a, b);
-  const maxRemove = Math.max(Number(env.LIVE_EDIT_MAX_REMOVE || 400), Math.floor(a.length * 0.2));
-  const maxAdd = Number(env.LIVE_EDIT_MAX_ADD || 700);
+  const x = roundupRoom(a);
+  const maxRemove = x * Math.max(Number(env.LIVE_EDIT_MAX_REMOVE || 400), Math.floor(a.length * 0.2));
+  const maxAdd = x * Number(env.LIVE_EDIT_MAX_ADD || 700);
   const tail = (t) => t.trim().split("\n").slice(-2).join("\n");
   const why = removed > maxRemove ? `removes ${removed} characters (limit ${maxRemove})` : added > maxAdd ? `adds ${added} characters (limit ${maxAdd})`
     : tail(a) !== tail(b) ? "changes the footer" : !INCIDENT_START.test(b) && INCIDENT_START.test(a) ? "changes the header emoji" : "";
@@ -5271,9 +5276,8 @@ async function checkLiveDrift(env, db, cur, newText, redraw = false) {
   const base = await db.prepare("SELECT text FROM post_versions WHERE post_id = ?1 AND by <> 'bot' ORDER BY version DESC LIMIT 1").bind(cur.id).first();
   if (!base) return;
   const { removed, added } = liveDiff(base.text, newText);
-  // A storm roundup grows by a bullet per call for as long as the storm lasts, so it gets three times the room.
   const maxAdd = Number(env.LIVE_EDIT_TOTAL_ADD || 1500) * (ROUNDUP.test(String(cur.text)) ? 3 : 1);
-  const maxRemove = Math.max(Number(env.LIVE_EDIT_TOTAL_REMOVE || 600), Math.floor(String(base.text).length * 0.35));
+  const maxRemove = roundupRoom(cur.text) * Math.max(Number(env.LIVE_EDIT_TOTAL_REMOVE || 600), Math.floor(String(base.text).length * 0.35));
   if (added > maxAdd || removed > maxRemove) {
     throw new Error(`refused: the bot's edits to live post ${cur.id} would together ${added > maxAdd ? `add ${added} characters` : `remove ${removed} characters`} since a person last approved it (limit ${added > maxAdd ? maxAdd : maxRemove}). Leave further changes to the owner and say so in the run log.`);
   }
