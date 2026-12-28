@@ -77,6 +77,10 @@ heardOn("RESPOND TO 12 MISSING HOLLOW AND 300 TESTER CREEK");
 heardOn("RESPOND TO 88 OLDCALL ROAD", 600);
 maps = { ...maps, "300 TESTER CREEK": { name: "300 Upper Tester Crk, Mapletown, KY" }, "88 OLDCALL ROAD": { name: "88 Oldcall Rd, Mapletown, KY" } };
 await saved(bare({ heard: "12 MISSING HOLLOW; 300 TESTER CREEK; 88 OLDCALL ROAD" }), menv);
+// A name the radio splits and the map joins, all-capitals Census answer (2026-12-27, Martin KY).
+heardOn("EN ROUTE TO THE AREA 2722 LITTLE SAMPLE CASTLE ROAD AGAIN THATS THE AREA 2722 LITTLE SAMPLE CASTLE ROAD");
+maps["2722 LITTLE SAMPLE CASTLE ROAD"] = { name: "2722 LITTLE SAMPLECASTLE RD, MAPLETOWN, KY, 41500", town: "MAPLETOWN" };
+await no(bare({ heard: "2722 LITTLE SAMPLE CASTLE ROAD" }), /location "2700 block of Little Samplecastle Road", town Mapletown /);
 // Another road word counts only in the town that was given.
 heardOn("STRUCTURE FIRE 455 SAMPLE AVENUE MAPLETOWN");
 maps["455 SAMPLE AVENUE"] = { name: "455 SAMPLE RD, MAPLETOWN, KY, 41500", town: "Mapletown" };

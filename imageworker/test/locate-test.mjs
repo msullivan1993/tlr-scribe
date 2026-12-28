@@ -62,4 +62,23 @@ assert.equal((await locate({ lat: "abc", lon: "-81.5" })).status, 400);
 assert.equal((await locate({})).status, 400);
 const bad = await worker.fetch(new Request("https://img.test/locate?lat=37.4&lon=-81.5&sig=0000"), env, {});
 assert.equal(bad.status, 403);
+// An address with no town: Mapbox offers another road in the county, the town searches find nothing, and Census has it
+// with only the state (first answer in another county). A same-named address the map already has is left alone.
+{
+  const area = { geometry: { coordinates: [-82.5, 37.8] }, properties: { feature_type: "district", name: "Sample County", context: { region: { region_code: "KY" } } } };
+  const mb = (name) => ({ geometry: { coordinates: [-82.6, 37.85] }, properties: { feature_type: "address", full_address: name, context: { district: { name: "Sample County" }, region: { region_code: "KY" } } } });
+  const cs = (name, county, x, y) => ({ matchedAddress: name, coordinates: { x, y }, addressComponents: { city: name.split(", ")[1], state: "KY" }, geographies: { Counties: [{ NAME: county }] } });
+  let street = mb("2722 Rockhut Rd, Mapletown, Kentucky 41500, United States");
+  globalThis.fetch = async (u) => {
+    u = new URL(String(u));
+    if (u.hostname === "api.mapbox.com") return Response.json({ features: [u.searchParams.get("types") === "district" ? area : street] });
+    const q = u.searchParams.get("address");
+    return Response.json({ result: { addressMatches: q === "2722 LITTLE ROCK CABIN ROAD, KY" ? [cs("2722 LITTLE ROCKCABIN RD, FARTOWN, KY, 40000", "Other County", -84, 38), cs("2722 LITTLE ROCKCABIN RD, MAPLETOWN, KY, 41500", "Sample County", -82.46, 37.81)] : [] } });
+  };
+  const ask = { q: "2722 LITTLE ROCK CABIN ROAD", l3: "Sample Co, KY", mode: "block" };
+  r = await locate(ask);
+  assert.deepEqual([r.body.found, r.body.exact, r.body.name, r.body.lon], [true, true, "2722 LITTLE ROCKCABIN RD, MAPLETOWN, KY, 41500", -82.46], JSON.stringify(r.body));
+  street = mb("2722 Little Rockcabin Rd, Mapletown, Kentucky 41500, United States");
+  assert.equal((await locate(ask)).body.source, "Mapbox");
+}
 console.log("locate ok");

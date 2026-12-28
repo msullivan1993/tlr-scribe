@@ -73,7 +73,8 @@ async function geocodeAll(q, types, token, { bbox, proximity, limit = 5 } = {}) 
 async function geocode(q, mode, token) { return (await geocodeAll(q, GEO_TYPES[mode], token, { limit: 1 }))[0] || null; }
 
 // US Census Bureau geocoder: free, no key, street addresses only, and it reports the county the address is in.
-async function censusGeocode(q) {
+async function censusGeocode(q) { return (await censusAll(q))[0] || null; }
+async function censusAll(q) {
   const u = new URL("https://geocoding.geo.census.gov/geocoder/geographies/onelineaddress");
   u.searchParams.set("address", q);
   u.searchParams.set("benchmark", "Public_AR_Current");
@@ -82,14 +83,14 @@ async function censusGeocode(q) {
   u.searchParams.set("format", "json");
   try {
     const res = await fetch(u, { signal: AbortSignal.timeout(8000) });
-    if (!res.ok) return null;
-    const m = (((await res.json()).result || {}).addressMatches || [])[0];
-    if (!m || !m.coordinates) return null;
+    if (!res.ok) return [];
+    return (((await res.json()).result || {}).addressMatches || []).filter((m) => m && m.coordinates).map((m) => {
     const c = ((m.geographies || {}).Counties || [])[0] || {};
     return { source: "Census", lon: m.coordinates.x, lat: m.coordinates.y, name: m.matchedAddress || "", type: "address",
       place: (m.addressComponents || {}).city || String(m.matchedAddress || "").split(",")[1] || "",
       county: c.NAME || c.BASENAME || "", st: ((m.addressComponents || {}).state || "").toUpperCase() };
-  } catch { return null; }
+    });
+  } catch { return []; }
 }
 
 // What is at a point, for a post whose map point came from coordinates (a mile marker, an intersection, a point
@@ -202,8 +203,12 @@ const WORD_ABBR = { crk: "creek", ck: "creek", br: "branch", fk: "fork", frk: "f
 function sameAddress(q, name) {
   const words = (t) => String(t).split(",")[0].toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/).map((w) => WORD_ABBR[w] || w);
   const a = words(q), b = words(name);
-  return a[0] === b[0] && a.slice(1).filter((w) => !STREET_KINDS.test(w)).every((w) => b.includes(w));
+  if (a[0] !== b[0]) return false;
+  const name1 = (l) => l.slice(1).filter((w) => !STREET_KINDS.test(w));
+  // Words the radio splits and the map joins: "Little Rock Castle" is Little Rockcastle Road (2026-12-27, Martin KY).
+  return name1(a).every((w) => b.includes(w)) || (name1(a).length > 0 && name1(a).join("") === name1(b).join(""));
 }
+const exactAddress = (q, name) => sameAddress(q, name) && sameAddress(name, q);
 function metersApart(a, b) {
   const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r;
   return Math.sqrt(x * x + y * y) * 6371000;
@@ -233,20 +238,26 @@ async function locate(q, mode, l3, token) {
   const qTown = address ? withTown(q, l3) : null;
   const routes = streetMode ? routeVariants(q, want && want.st) : [];
   const censusQs = address ? uniq([q, qTown, routes[0]]).slice(0, 3) : [];
-  const [area, ...cs] = await Promise.all([areaOf(want, token), ...censusQs.map(censusGeocode)]);
+  // THE ADDRESS WITH NO TOWN (2026-12-27, Martin KY: "2722 LITTLE ROCK CASTLE ROAD", no town said, came back not found):
+  // Census finds a house number and street with only the state, and its answers are kept to the incident's county.
+  const stateWide = address && want && want.st ? censusAll(`${q.split(",")[0]}, ${want.st}`) : [];
+  const [area, wide, ...cs] = await Promise.all([areaOf(want, token), stateWide, ...censusQs.map(censusGeocode)]);
   const opts = area ? { bbox: area.bbox || undefined, proximity: [area.lon, area.lat] } : {};
   const candidates = [];
   const judge = (c) => ({ ...c, inCounty: inCounty(c, want) });
   // In the county; or county not reported but inside the county's box; or no county to check against.
   const good = (c) => c.inCounty === true || (c.inCounty === null && (!want || inBox(c, area && area.bbox)));
   const census = cs.filter(Boolean).map(judge);
+  // Used only when nothing else is that address: the same house number and the whole street name, in this county.
+  const exact = wide.map(judge).filter((c) => c.inCounty === true && exactAddress(q, c.name));
   const towns = address ? townsOf(q, l3) : [], censusGood = census.filter(good);
   const tries = [q, ...uniq([qTown, ...routes]).filter((v) => v !== q)];
   for (let i = 0; i < tries.length; i++) {
     const rs = (await geocodeAll(tries[i], GEO_TYPES[mode], token, opts).catch(() => [])).map(judge);
     candidates.push(...rs);
     const hit = address ? pickAddress(q, rs.filter(good), censusGood, towns) : rs.find(good);
-    if (hit) return { pick: hit, candidates: [...candidates, ...census] };
+    if (exact.length && !(hit && hit.type === "address" && exactAddress(q, hit.name)) && !censusGood.some((c) => exactAddress(q, c.name))) return { pick: exact[0], candidates: [...candidates, ...census, ...exact] };
+    if (hit) return { pick: hit, candidates: [...candidates, ...census, ...exact] };
     if (i === 0) { candidates.push(...census); const c = census.find(good); if (c) return { pick: c, candidates }; }
   }
   if (!want) return { pick: candidates[0] || null, candidates };          // nothing to check against
@@ -352,7 +363,7 @@ export default {
         return Response.json({ found: true, lat: r.pick.lat, lon: r.pick.lon, name: r.pick.name, source: r.pick.source, mode: newMode,
           // The same house number and street elsewhere in the county (another town), so the scribe can choose.
           // For a street alone, another street of that name over 5 km away.
-          also: ["address", "street"].includes(r.pick.type) ? uniq((r.candidates || []).filter((c) => c.type === r.pick.type && c.inCounty === true && sameAddress(c.name, r.pick.name) && sameAddress(r.pick.name, c.name) && metersApart(c, r.pick) > (c.type === "address" ? 1500 : 5000)).map((c) => c.name)).slice(0, 3) : [],
+          also: ["address", "street"].includes(r.pick.type) ? uniq((r.candidates || []).filter((c) => c.type === r.pick.type && c.inCounty === true && exactAddress(c.name, r.pick.name) && metersApart(c, r.pick) > (c.type === "address" ? 1500 : 5000)).map((c) => c.name)).slice(0, 3) : [],
           exact: r.pick.type === "address", street_only: !!r.streetOnly, county, checked: !!want,
           // The community (or else the post office town) the map puts this point in, for a post whose place has no town.
           town: r.pick.locality || r.pick.place || "" });

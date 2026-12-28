@@ -5505,10 +5505,12 @@ function heardAddresses(heard) {
 function sameStreet(said, found) {
   const a = addrWords(said), b = addrWords(String(found || "").split(",")[0]).filter((w, i, all) => !(i === 0 && /^\d+$/.test(w) && all.length > 1));
   const core = (l) => { const c = l.filter((w) => !ADDR_KIND.test(w)); return (c.length ? c : l).slice().sort().join(" "); };
-  if (core(a) !== core(b)) return null;
+  // "Little Rock Castle" on the radio is Little Rockcastle Road on the map: one name, split into other words.
+  const joined = (l) => l.filter((w) => !ADDR_KIND.test(w)).join("");
+  if (core(a) !== core(b) && (!joined(a) || joined(a) !== joined(b))) return null;
   const kinds = (l) => l.filter((w) => ADDR_KIND.test(w));
   const ka = kinds(a), kb = kinds(b);
-  return { kind: ka.every((w) => kb.includes(w)) || !kb.length };
+  return { kind: ka.every((w) => kb.includes(w)) || !kb.length, split: core(a) !== core(b) };
 }
 async function mapAddress(env, a, county, town) {
   const m = /^\s*(.+?)\s+(?:County|Co)\.?\s*,\s*([A-Za-z]{2})\s*$/.exec(String(county || ""));
@@ -5533,9 +5535,13 @@ async function mapAddress(env, a, county, town) {
   // Another road word counts only in the town dispatch or the paged department gave.
   if (!same.kind && !sameTown) return { ...none, nearest: d.name };
   const numbered = !!(a.num && d.exact && !d.street_only && String(d.name).trim().startsWith(a.num + " "));
+  const mapStreet = String(d.name).split(",")[0].replace(/^\d+\s+/, "");
+  // The map's spelling of a name the radio split, with the road word that was said.
+  const respelled = same.split ? mapStreet.replace(/\b(rd|st|ave|dr|ln|ct|cir|blvd|pl|trl|ter|hwy)\.?$/i, (w) => ADDR_ABBR[w.toLowerCase().replace(".", "")] || w) : "";
   const n = Number(a.num), street = same.kind ? a.street : String(d.name).split(",")[0].replace(/^\d+\s+/, "");
-  const title = street.toLowerCase().replace(/(^|[\s-])([a-z])/g, (x, s, c) => s + c.toUpperCase()).replace(/\b(Us|Ky|Wv|Sr|Cr|Tr)\b/g, (x) => x.toUpperCase());
-  return { said, found: true, exact_number: numbered, map_name: d.name, town: d.town || undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: numbered ? "block" : "road",
+  const titled = (t) => t.toLowerCase().replace(/(^|[\s-])([a-z])/g, (x, s, c) => s + c.toUpperCase());
+  const title = titled(respelled ? respelled : street).replace(/\b(Us|Ky|Wv|Sr|Cr|Tr)\b/g, (x) => x.toUpperCase());
+  return { said, found: true, exact_number: numbered, map_name: d.name, town: /[a-z]/.test(d.town || "") ? d.town : titled(d.town || "") || undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: numbered ? "block" : "road",
     location: numbered ? `${n < 100 ? "0-100" : Math.floor(n / 100) * 100} block of ${title}` : title, ...(!sameTown && Array.isArray(d.also) && d.also.length ? { also: d.also } : {}) };
 }
 async function saidOnRadio(db, a, now) {
