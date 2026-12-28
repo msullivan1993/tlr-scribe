@@ -227,8 +227,8 @@
  *   LIVE_EDIT_MAX_PER_HOUR (3), LIVE_EDIT_TOTAL_ADD (1500), LIVE_EDIT_TOTAL_REMOVE (600, or 35%)  Limits over
  *                       all the bot's edits to one live post: per hour, and in total since a person last
  *                       approved its text (the published version or the owner's latest edit).
- *                       A storm roundup gets twice each one-edit size limit, three times the edits per hour
- *                       and ten times LIVE_EDIT_TOTAL_ADD; LIVE_EDIT_TOTAL_REMOVE does not apply to it.
+ *                       A storm roundup gets twice each one-edit size limit and three times the edits per hour;
+ *                       the two totals do not apply to it (only Facebook's own length limit does).
  *   PRAYERS             "on" to turn on the 🙏 prayer tracker, a just-for-fun count of "prayers" comments on your
  *                       posts (needs pages_read_user_content). Default off: no tab, no Facebook comment reads.
  *   PRAYER_EVERY_MINUTES (15), PRAYER_DAYS (3)  How often it checks and how far back posts are recounted.
@@ -2688,7 +2688,14 @@ function stormEdit(cur, a) {
       const line = one(r.line);
       if (line) lines[hits[0]] = line; else lines.splice(hits[0], 1);
     }
-    if (one(a.status)) { if (/^🌩/u.test(lines[0] || "")) lines[0] = one(a.status); else lines.unshift(one(a.status)); }
+    if (one(a.status)) {
+      // Exactly one status line, the first. Sent without its "🌩️ STORM ·" ("ACTIVE since 7:05 PM") it used to pile up
+      // under a first line that went on saying "watching", so nothing that reads the status saw the storm.
+      const bare = (l) => /^(ACTIVE since|ENDED|watching)\b/i.test(l) && !/^[^|]*\|/.test(l);
+      const st = one(a.status);
+      while (lines.length && (/^🌩/u.test(lines[0]) || bare(lines[0]))) lines.shift();
+      lines.unshift(/^🌩/u.test(st) ? st : `🌩️ STORM · ${st.replace(/^STORM\s*·\s*/i, "")}`);
+    }
     if (!/^🌩/u.test(lines[0] || "")) lines.unshift("🌩️ STORM · watching");
     // The same line sent twice (a retry) is kept once.
     for (const l of list(a.add)) if (one(l) && !lines.includes(one(l))) lines.push(one(l));
@@ -5281,9 +5288,9 @@ function liveDiff(oldText, newText) {
   return { removed, added };
 }
 // A storm roundup is rewritten as the storm goes on (a bullet per call, merged duplicates, corrected locations), so each
-// of these limits is twice as wide for it. Over the whole storm it may be edited three times as often as another post,
-// grow ten times as much, and has no limit on what is replaced in total: one storm outlasts any fixed total, and at
-// the old ones the post stood still while calls came in (owner 2026-12-27, live post 2301).
+// of these limits is twice as wide for it. It may be edited three times as often as another post, and has no limit on
+// what is added or replaced in total: one storm outlasts any fixed total. At ten times LIVE_EDIT_TOTAL_ADD a storm
+// that ran all night still stopped at 2:30 AM, with calls coming in (2026-12-28, live post 2301).
 const roundupRoom = (text) => (ROUNDUP.test(String(text)) ? 2 : 1);
 function checkLiveEdit(env, oldText, newText) {
   const a = String(oldText), b = String(newText);
@@ -5313,7 +5320,9 @@ function checkLiveTimeout(env, cur, newText, now = Date.now()) {
 // REDRAWS are counted apart from text edits, each up to the same number an hour: a storm map that gains a mark with
 // every new call must not use up the edits the calls themselves need. redraw = this change is the image alone.
 const REDRAW_NOTE = "image redrawn";
+const POST_MAX = 60000; // Facebook refuses a post over 63,206 characters
 async function checkLiveDrift(env, db, cur, newText, redraw = false) {
+  if (String(newText).length > POST_MAX) throw new Error(`refused: post ${cur.id} would be ${String(newText).length} characters (limit ${POST_MAX}). Take out bullets of calls cleared long ago, then send it again.`);
   const hourAgo = Date.now() - 3600000;
   const storm = ROUNDUP.test(String(cur.text));
   const maxPerHour = envNum(env, "LIVE_EDIT_MAX_PER_HOUR", 3) * (storm ? 3 : 1);
@@ -5326,11 +5335,47 @@ async function checkLiveDrift(env, db, cur, newText, redraw = false) {
   const base = await db.prepare("SELECT text FROM post_versions WHERE post_id = ?1 AND by <> 'bot' ORDER BY version DESC LIMIT 1").bind(cur.id).first();
   if (!base) return;
   const { removed, added } = liveDiff(base.text, newText);
-  const maxAdd = Number(env.LIVE_EDIT_TOTAL_ADD || 1500) * (storm ? 10 : 1);
+  const maxAdd = storm ? Infinity : Number(env.LIVE_EDIT_TOTAL_ADD || 1500);
   const maxRemove = storm ? Infinity : Math.max(Number(env.LIVE_EDIT_TOTAL_REMOVE || 600), Math.floor(String(base.text).length * 0.35));
   if (added > maxAdd || removed > maxRemove) {
     throw new Error(`refused: the bot's edits to live post ${cur.id} would together ${added > maxAdd ? `add ${added} characters` : `remove ${removed} characters`} since a person last approved it (limit ${added > maxAdd ? maxAdd : maxRemove}). Leave further changes to the owner and say so in the run log.`);
   }
+}
+
+// post_update "lines": change single lines of a long post (a storm roundup) without sending all of it back. A run
+// that had to retype 16,000 characters to add one bullet put it off instead (2026-12-28, live post 2301).
+// replace = [{find, line}]: find is the start of exactly one line, line its new text ("" takes it out).
+// add = [{under, line}]: a bullet at the end of the section headed by that county line (a new section if there is none).
+function patchLines(text, spec) {
+  if (typeof spec === "string") spec = safeParse(spec);
+  const one = (x) => String(x ?? "").replace(/\s*\n\s*/g, " ").trim();
+  const list = (v) => { if (typeof v === "string") v = safeParse(v); return v == null ? [] : Array.isArray(v) ? v : [v]; };
+  const bare = (x) => one(x).replace(/^•\s*/, "");
+  const replace = list(spec && spec.replace), add = list(spec && spec.add);
+  if (!replace.length && !add.length) throw new Error("refused: lines needs replace [{find, line}] or add [{under, line}]. Nothing was changed.");
+  const L = String(text).trim().split("\n");
+  for (const x of replace) {
+    const find = bare(x && x.find);
+    const hits = find ? L.map((l, i) => (bare(l).startsWith(find) ? i : -1)).filter((i) => i >= 0) : [];
+    if (hits.length !== 1) throw new Error(`refused: "${find.slice(0, 80)}" starts ${hits.length} lines of the post, it must start exactly one. Nothing was changed.`);
+    const i = hits[0], line = bare(x.line);
+    if (line) L[i] = (/^•/.test(L[i]) ? "• " : "") + line;
+    else if (/^•/.test(L[i])) L.splice(i, 1);
+    else throw new Error(`refused: only a bullet can be taken out, not "${find.slice(0, 80)}". Nothing was changed.`);
+  }
+  for (const x of add) {
+    const under = one(x && x.under), line = bare(x && x.line);
+    if (!line || !/^[A-Z][A-Za-z .'-]* County, [A-Z]{2}$/.test(under)) throw new Error('refused: each add needs under (the county line, "Mercer County, WV") and line (the bullet). Nothing was changed.');
+    let i = L.findIndex((l) => l.trim() === under);
+    if (i < 0) {
+      const foot = L.findIndex((l) => FOOTER_START.test("\n" + l));
+      i = foot < 0 ? L.length : foot;
+      if (foot < 0) { L.push("", under); i++; } else L.splice(i, 0, under, "");
+    }
+    while (/^•/.test(L[i + 1] || "")) i++;
+    if (!L.includes("• " + line)) L.splice(i + 1, 0, "• " + line); // the same bullet sent twice is kept once
+  }
+  return L.join("\n");
 }
 
 // Update a live post's text, keeping edits made on Facebook itself.
@@ -6242,10 +6287,14 @@ const POST_TOOLS = [
   },
   {
     name: "post_update",
-    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook). version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on any post (a new q is looked up again; the answer's image says where the map landed). On a published post the new image is swapped on Facebook (posts made with an attached photo); the answer's image says whether it was, and an older post keeps its photo for the owner to replace by hand. When an edit to a published post changes what the image shows (place, town, label), send the matching image too. With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
-    inputSchema: { type: "object", required: ["id", "version", "text"], properties: {
-      id: { type: "integer" }, version: { type: "integer" }, text: { type: "string" }, note: { type: "string" },
-      image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" }, pts: { type: "string", description: "Storm roundups only, with mode \"pins\": \"<lat>,<lon>;<lat>,<lon>~\", one per bullet; \"<community>, <County> County, <ST>~\" when only the community is known." } } },
+    description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook), or change single lines of it with lines. version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on any post (a new q is looked up again; the answer's image says where the map landed). On a published post the new image is swapped on Facebook (posts made with an attached photo); the answer's image says whether it was, and an older post keeps its photo for the owner to replace by hand. When an edit to a published post changes what the image shows (place, town, label), send the matching image too. With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
+    inputSchema: { type: "object", required: ["id", "version"], properties: {
+      id: { type: "integer" }, version: { type: "integer" }, text: { type: "string", description: "The whole new text. Leave it out when you send lines." },
+      lines: { type: "object", description: "In place of text, for a long post (a storm roundup): only the lines that change.", properties: {
+        add: { type: "array", items: { type: "object", required: ["under", "line"], properties: { under: { type: "string", description: "The county line the bullet goes under, as in the post: \"Mercer County, WV\"" }, line: { type: "string" } } } },
+        replace: { type: "array", items: { type: "object", required: ["find", "line"], properties: { find: { type: "string", description: "The start of one line, enough to match only that line" }, line: { type: "string", description: "The whole new line; \"\" takes a bullet out" } } } },
+      } }, note: { type: "string" },
+      image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" }, pts: { type: "string", description: "Storm roundups only, with mode \"pins\": \"<lat>,<lon>;<lat>,<lon>~\", one per bullet; \"<community>, <County> County, <ST>~\" when only the community is known." }, add_pts: { type: "string", description: "Storm roundups: points in the same form to add to the ones the image already has, so pts need not be sent again." } } },
     } },
   },
   {
@@ -6369,7 +6418,8 @@ async function postTool(name, a, env) {
       const who = cur.last_by === "owner" ? "the owner edited it" : `changed by ${cur.last_by}`;
       throw new Error(`post ${cur.id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
     }
-    const raw = tidyPostText(String(a.text || "").trim(), cur.text);
+    if (a.lines != null && a.text != null) throw new Error("refused: send either text (the whole post) or lines, not both.");
+    const raw = tidyPostText(a.lines != null ? patchLines(cur.text, a.lines) : String(a.text || "").trim(), cur.text);
     const text = cur.state === "published" ? raw : applyFooter(env, raw);
     if (!text) throw new Error("text is required");
     if (postChange(cur.text, text).kind === "timeout") await refuseUnsettled(env, db, Date.now(), cur.incident_id, "time out");
@@ -6382,6 +6432,7 @@ async function postTool(name, a, env) {
     const mergeImage = (img) => {
       // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
       const merged = { ...(safeParse(cur.image || "null") || {}), ...img };
+      if (img.add_pts) { img = { ...img, pts: [img.pts || merged.pts, img.add_pts].filter(Boolean).join(";") }; merged.pts = img.pts; }
       if (img.q && !img.lat) { delete merged.lat; delete merged.lon; }
       if (img.lat && !img.q) delete merged.q;
       // One place replaces a storm map's points, and points (cleanImage) replace the one place.

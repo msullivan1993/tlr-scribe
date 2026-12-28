@@ -124,6 +124,37 @@ for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS
     last = await mcp("post_update", { id: ok.id, version: last.version, text: long.replace(bullets(30), bullets(n)) });
     assert.equal(last.state, "published", JSON.stringify(last));
   }
+  // Nor on what is added: a storm that runs all night never uses up a total. Only Facebook's own length limit holds.
+  const row = () => sq.prepare("SELECT * FROM posts WHERE id = ?").get(ok.id);
+  const county = row().text.split("\n").find((l) => / County, WV$/.test(l) && !l.includes("·"));
+  for (let i = 0; i < 20; i++) {
+    sq.prepare("UPDATE post_versions SET at = 1").run();
+    last = await mcp("post_update", { id: ok.id, version: row().version, lines: { add: Array.from({ length: 10 }, (_, j) => ({ under: county, line: `Elm Road ${"y".repeat(80)}${i}-${j}: vehicle in the ditch (2:32 AM)` })) } });
+    assert.equal(last.state, "published", JSON.stringify(last));
+  }
+  assert.ok(row().text.length > 20000);
+  // LINES: one bullet in, one changed, one out, a new county before the footer; everything else stays as it was.
+  const was = row().text, foot = was.split("\n").at(-1);
+  sq.prepare("UPDATE post_versions SET at = 1").run();
+  last = await mcp("post_update", { id: ok.id, version: row().version, lines: JSON.stringify({ add: [{ under: county, line: "• Ash Road: tree down (3:01 AM)" }, { under: "Summers County, WV", line: "Beach Road: tree down (3:09 AM)" }], replace: [{ find: `Elm Road ${"y".repeat(80)}0-1:`, line: "Elm Road: cleared (3:02 AM)" }, { find: `Elm Road ${"y".repeat(80)}0-2:`, line: "" }] }) });
+  assert.equal(last.state, "published", JSON.stringify(last));
+  const got = row().text.split("\n");
+  assert.ok(got.indexOf("• Ash Road: tree down (3:01 AM)") > got.indexOf(county));
+  assert.equal(got[got.indexOf("Summers County, WV") + 1], "• Beach Road: tree down (3:09 AM)");
+  assert.ok(row().text.endsWith("\n• Beach Road: tree down (3:09 AM)\n\n" + foot), row().text.slice(-400));
+  assert.ok(got.includes("• Elm Road: cleared (3:02 AM)") && !row().text.includes("y0-2:"));
+  const kept = new Set(got); assert.equal(was.split("\n").filter((l) => !kept.has(l)).length, 2);
+  const now = row();
+  for (const [args, why] of [[{ lines: { replace: [{ find: "Elm Road", line: "" }] } }, /starts \d+ lines of the post/], [{ lines: { add: [{ under: "Mercer", line: "x" }] } }, /each add needs under/], [{ lines: {} }, /lines needs/], [{ lines: { add: [{ under: county, line: "x" }] }, text: "y" }, /not both/], [{ lines: { replace: [{ find: county, line: "" }] } }, /starts \d+ lines|only a bullet/]])
+    assert.match(await mcp("post_update", { id: ok.id, version: now.version, ...args }), why);
+  assert.equal(row().text, now.text);
+  sq.prepare("UPDATE posts SET text = ? WHERE id = ?").run(now.text.replace("• Ash Road", "• " + "z".repeat(60000) + "\n• Ash Road"), ok.id);
+  assert.match(await mcp("post_update", { id: ok.id, version: now.version, lines: { add: [{ under: county, line: "x (3:10 AM)" }] } }), /limit 60000/);
+  sq.prepare("UPDATE posts SET text = ? WHERE id = ?").run(now.text, ok.id);
+  // add_pts joins the points the image has.
+  sq.prepare("UPDATE posts SET state = 'draft', image = ? WHERE id = ?").run(JSON.stringify({ e: "⚠️", l1: "WINTER WEATHER", l3: "Mercer Co, WV", mode: "pins", pts: "37.400,-81.100;37.500,-81.000~" }), ok.id);
+  await mcp("post_update", { id: ok.id, version: row().version, lines: { add: [{ under: county, line: "Fir Road: tree down (3:11 AM)" }] }, image: { add_pts: "37.600,-80.900;37.400,-81.100" } });
+  assert.equal(JSON.parse(row().image).pts, "37.400,-81.100;37.500,-81.000~;37.600,-80.900");
   for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "AUTO_POST_COUNTIES", "STORM_AUTO_POST", "IMAGES"]) delete env[k];
 }
 // THE STORM TRACKER is changed line by line; a long one is kept whole, and nothing is ever cut without a word.
@@ -136,6 +167,10 @@ for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS
   assert.equal((await mcp("storm_save", { add: ["7:09 PM | A | dip | stuck | open"] })).lines, 3); // a retry adds nothing
   assert.equal((await mcp("storm_save", { add: '["7:11 PM | A | ridge | stuck | open"]', replace: '[{"find":"7:09 PM","line":""}]' })).lines, 3); // lists sent as text
   assert.ok((await tracker()).endsWith("\n7:11 PM | A | ridge | stuck | open"));
+  // One status line, always the first, also when it comes without its emoji or an older run left copies behind.
+  await mcp("storm_save", { text: "🌩️ STORM · watching\nACTIVE since 7:05 PM · Roundup: post 1\nACTIVE since 7:05 PM · Roundup: post 1\n7:09 PM | A | dip | stuck | open\n7:11 PM | A | ridge | stuck | open" });
+  await mcp("storm_save", { status: "ACTIVE since 7:05 PM · Roundup: post 1" });
+  assert.equal(await tracker(), "🌩️ STORM · ACTIVE since 7:05 PM · Roundup: post 1\n7:09 PM | A | dip | stuck | open\n7:11 PM | A | ridge | stuck | open");
   const before = await tracker();
   for (const [args, why] of [[{ add: ["x"], replace: [{ find: "7:", line: "" }] }, /starts 2 tracker lines/], [{ replace: [{ find: "", line: "" }] }, /starts 0/], [{}, /nothing to save/], [{ text: "a", add: ["b"] }, /not both/]])
     assert.match(await mcp("storm_save", args), why);
