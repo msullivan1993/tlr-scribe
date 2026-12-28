@@ -2705,6 +2705,8 @@ function stormEdit(cur, a) {
   return out;
 }
 
+// A run log line that puts storm calls off: "NOT DONE: storm calls ... Next run should add them."
+const STORM_LEFT = /^(?=.*\bstorm calls?\b)(?=.*\b(?:roundup|tracker)\b)(?=.*(?:\bNOT DONE\b|\bcarried over\b|\bnext run should\b|\bfor the next run\b)).*$/im;
 async function noteSet(env, key, text) {
   const db = await store(env);
   if (!db) return false;
@@ -3727,6 +3729,17 @@ async function mcpTool(name, a, env) {
   if (name === "runlog_write") {
     const run = runName(a.run) || "main";
     let body = String(a.text || "").trim().slice(0, 12000) || "No new alerts.";
+    // A run that leaves storm calls "for the next run" loses them: their batches are done, and the next run is just as
+    // busy. The log is sent back once so the run adds them now; the second try is always saved.
+    if (STORM_LEFT.test(body)) {
+      const storm = await noteGet(env, "storm").catch(() => null), key = "stormleft:" + run;
+      const asked = await noteGet(env, key).catch(() => null);
+      const again = asked && asked.text === "1" && now - Number(asked.updated_at) < 15 * 60000;
+      if (again) await noteSet(env, key, "0");
+      else if (storm && /ACTIVE/.test(String(storm.text).split("\n")[0]) && await noteSet(env, key, "1")) {
+        throw new Error("the run log is not saved yet: it leaves storm calls for the next run, which never sees their traffic. Add them now, one storm_save {add} and one post_update {lines, image add_pts} on the roundup (no lookups needed: a call with no verified point goes in without one, a call with no place stays in the tracker), then send the run log again.");
+      }
+    }
     body = body.replace(/^📋\s*RUNLOG[^\n]*\n+/u, "");
     const textOut = `📋 RUNLOG${run === "main" ? "" : " " + run.toUpperCase()} ${localTime(now)}\n\n${body}`;
     const r = await db.prepare("INSERT INTO runlogs (created_at, run, text) VALUES (?1, ?2, ?3) RETURNING id").bind(now, run, textOut).first();

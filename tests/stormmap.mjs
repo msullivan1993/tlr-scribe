@@ -171,6 +171,11 @@ for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS
   await mcp("storm_save", { text: "🌩️ STORM · watching\nACTIVE since 7:05 PM · Roundup: post 1\nACTIVE since 7:05 PM · Roundup: post 1\n7:09 PM | A | dip | stuck | open\n7:11 PM | A | ridge | stuck | open" });
   await mcp("storm_save", { status: "ACTIVE since 7:05 PM · Roundup: post 1" });
   assert.equal(await tracker(), "🌩️ STORM · ACTIVE since 7:05 PM · Roundup: post 1\n7:09 PM | A | dip | stuck | open\n7:11 PM | A | ridge | stuck | open");
+  // A run log that leaves storm calls for the next run comes back once, only while the storm is active.
+  const left = "Skipped two medical calls.\nNOT DONE: storm calls from 3:41 are not in the roundup or the storm tracker. Next run should add them.";
+  assert.match(await mcp("runlog_write", { run: "main", text: left }), /not saved yet: it leaves storm calls/);
+  assert.equal((await mcp("runlog_write", { run: "main", text: left })).saved, true);
+  assert.equal((await mcp("runlog_write", { run: "light", text: "STORM: 2 storm calls added to the roundup and tracker.\nTimeouts left for the next run." })).saved, true);
   const before = await tracker();
   for (const [args, why] of [[{ add: ["x"], replace: [{ find: "7:", line: "" }] }, /starts 2 tracker lines/], [{ replace: [{ find: "", line: "" }] }, /starts 0/], [{}, /nothing to save/], [{ text: "a", add: ["b"] }, /not both/]])
     assert.match(await mcp("storm_save", args), why);
