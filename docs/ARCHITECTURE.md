@@ -24,6 +24,7 @@ A profile is a `RULES.md` plus templates. The Worker and connector are the same 
 ## Tools
 - `tools/fetch_roads.py`: builds road files from OpenStreetMap (roads, route names, intersections and road points with coordinates, interstate exits, addressed places), plus `local/roads/shapes/` (each road's shape) for `roadpoint.py`.
 - `tools/fetch_milepoints.py`: KY, WV and OH. Writes `local/roads/mp/<county>-<st>.txt` from the state DOT map services (a point per route per whole mile), used for route mile marker map pins.
+- `tools/fetch_interstates.py`: run after fetch_milepoints.py. Fills the interstate miles and half miles the DOT layer lacks, measured along the real road (Overture Maps shapes), into `local/roads/mp/interstates-<st>.txt`.
 - `tools/roadpoint.py`: the point a given distance along a road ("about 2 miles up Ritter Hollow"), from `local/roads/shapes/`, for the map image; standard library only.
 - `tools/roadmatch.py`: sound-alike road matching for garbled transcripts (consonant skeletons, weighted edits for radio and accent confusions, cross-road boost).
 - `tools/fetch_channels.py`: lists every system and talkgroup the API key can see (ThinLine 26.12.01+ `/systems` and `/talkgroups`; recent calls on older servers, or a database export from `tools/talkgroups.sql`) and fills the refs in `local/channels.csv`.

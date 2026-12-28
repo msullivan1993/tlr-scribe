@@ -290,10 +290,14 @@ def avg(lls):
     return (sum(a for a, _ in lls) / len(lls), sum(b for _, b in lls) / len(lls))
 
 
+STRAIGHT = 2  # miles between known points that a straight line may cross
+
+
 def point_lines(points):
     """Lines for the INTERSTATE POINTS section: one point per exit (the middle of its ramps) and one per
-    whole mile marker (an OSM mile post where mapped; otherwise placed between the nearest known posts or
-    exits up to 15 miles apart, along a straight line, so it is approximate)."""
+    whole mile marker (an OSM mile post where mapped; otherwise placed on a straight line between known posts or exits
+    at most STRAIGHT miles apart, so it is approximate). Longer gaps are left out: the highway bends away from
+    the line (I-77 MM 34, Raleigh County, WV: 2 miles). tools/fetch_interstates.py measures those along the road."""
     out = []
     for r in sorted(points, key=route_sort):
         ex = {n: avg(v) for n, v in points[r]["exit"].items() if v}
@@ -314,7 +318,7 @@ def point_lines(points):
             else:
                 lo = max((k for k in ks if k < mile), default=None)
                 hi = min((k for k in ks if k > mile), default=None)
-                if lo is None or hi is None or hi - lo > 15:
+                if lo is None or hi is None or hi - lo > STRAIGHT:
                     continue
                 f = (mile - lo) / (hi - lo)
                 ll = (known[lo][0] + f * (known[hi][0] - known[lo][0]), known[lo][1] + f * (known[hi][1] - known[lo][1]))
