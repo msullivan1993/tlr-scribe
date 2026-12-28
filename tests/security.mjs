@@ -46,6 +46,16 @@ sq.prepare("UPDATE posts SET auto_post_at = 0 WHERE state = 'scheduled'").run();
 await cron();
 const states = ids.map((id) => sq.prepare("SELECT state FROM posts WHERE id = ?").get(id).state);
 assert.deepEqual(states.sort(), ["draft", "published", "published"]);
+// 3b. an ACTIVE storm doubles the caps (4 an hour, 2 used); a tracker only "watching" does not.
+for (const [status, want] of [["watching", ["draft", "draft"]], ["ACTIVE since 7:05 PM", ["published", "published"]]]) {
+  await mcp("storm_save", { text: `🌩️ STORM · ${status}` });
+  const more = [];
+  for (const x of ["S1", "S2"]) more.push((await mcp("post_create", { text: T(x + status), auto_post_minutes: 5 })).id);
+  sq.prepare("UPDATE posts SET auto_post_at = 0, image = json_set(COALESCE(image, '{\"l1\":\"FIRE\"}'), '$.lat', '38.4', '$.lon', '-82.6') WHERE state = 'scheduled'").run();
+  await cron();
+  assert.deepEqual(more.map((id) => sq.prepare("SELECT state FROM posts WHERE id = ?").get(id).state), want);
+}
+await mcp("storm_save", { text: "" });
 // 4. signed image URL sent to Facebook: no key, has sig, and the image Worker accepts it
 assert.ok(photoUrl && !photoUrl.includes("imgkey") && /[?&]sig=[0-9a-f]{40}/.test(photoUrl), photoUrl);
 const iw = fs.readFileSync("../imageworker/src/index.js", "utf8");

@@ -211,6 +211,7 @@
  *                       With map images set up (IMAGE_BASE + IMAGE_KEY), a map image is REQUIRED: an auto-post with
  *                       no saved map point when it comes due becomes a draft instead (no switch turns this off).
  *   AUTO_POST_MAX_PER_HOUR (6), AUTO_POST_MAX_PER_DAY (30)  Over the cap, a due auto-post becomes a draft.
+ *                       Both are doubled while the storm tracker is ACTIVE.
  *   AUTO_POST_MAX_AGE_MINUTES (60)  An incident first seen longer ago than this never auto-posts (stays a draft).
  *   DUPLICATE_POST_MINUTES (30)  post_create refuses a second post for the same kind of call on the same road and county this soon after the first (0 = off).
  *   AUTO_POST_DRAFT_ONLY_COUNTIES  Counties never auto-posted, separated by ";" ("Raleigh County, WV; Adams County, OH"),
@@ -3906,17 +3907,17 @@ function cleanImage(img) {
   return out.l1 || out.q || out.lat || out.pts ? out : null;
 }
 // "<lat>,<lon>;<lat>,<lon>~;...": the calls of a storm roundup (~ = an area). Three decimals (about 100 yards) are all a
-// county-wide map can show, and no home's exact spot is stored. At most 40, the same as the image Worker draws.
+// county-wide map can show, and no home's exact spot is stored. At most 120, the same as the image Worker draws.
 // "Green Valley, Mercer County, WV~" is a community by name: locatePoints looks it up before the image is saved.
 const POINT_NAME = /^([A-Za-z][^,;~]{1,60}),\s*([A-Za-z][^,;~]{1,40}) County,\s*([A-Z]{2})\s*~$/;
 function cleanPoints(v) {
   const out = new Set();
-  for (const raw of String(v || "").slice(0, 4000).split(";")) {
-    if (POINT_NAME.test(raw.trim())) { out.add(raw.trim().replace(/\s+/g, " ")); if (out.size >= 40) break; continue; }
+  for (const raw of String(v || "").slice(0, 9000).split(";")) {
+    if (POINT_NAME.test(raw.trim())) { out.add(raw.trim().replace(/\s+/g, " ")); if (out.size >= 120) break; continue; }
     const m = raw.trim().match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*(~?)$/);
     if (!m || Math.abs(+m[1]) > 85 || Math.abs(+m[2]) > 180 || (!+m[1] && !+m[2])) continue;
     out.add(`${(+m[1]).toFixed(3)},${(+m[2]).toFixed(3)}${m[3]}`);
-    if (out.size >= 40) break;
+    if (out.size >= 120) break;
   }
   return [...out].join(";");
 }
@@ -6177,7 +6178,11 @@ async function postsCron(env) {
     const due = await db.prepare("SELECT id, version, text, image FROM posts WHERE state = 'scheduled' AND auto_post_at <= ?1 ORDER BY id LIMIT 5").bind(now).all();
     // SAFETY: cap auto-posts per hour and per day (AUTO_POST_MAX_PER_HOUR, default 6; AUTO_POST_MAX_PER_DAY, default 30).
     // Over the cap, a due auto-post becomes a draft for the owner instead.
-    const perHour = envNum(env, "AUTO_POST_MAX_PER_HOUR", 6), perDay = envNum(env, "AUTO_POST_MAX_PER_DAY", 30);
+    // During a storm (the tracker is ACTIVE) both caps are doubled: serious crashes and fires, which never go into the
+    // roundup, come faster than on any other day (owner 2026-12-27).
+    const storm = (due.results || []).length ? await noteGet(env, "storm").catch(() => null) : null;
+    const room = storm && /ACTIVE/.test(String(storm.text).split("\n")[0]) && now - Number(storm.updated_at) < 3 * 3600000 ? 2 : 1;
+    const perHour = room * envNum(env, "AUTO_POST_MAX_PER_HOUR", 6), perDay = room * envNum(env, "AUTO_POST_MAX_PER_DAY", 30);
     const cnt = async (ms) => Number(((await db.prepare("SELECT COUNT(*) AS n FROM posts WHERE published_by = 'worker' AND published_at > ?1").bind(now - ms).first()) || {}).n || 0);
     let hourN = (due.results || []).length ? await cnt(3600000) : 0, dayN = (due.results || []).length ? await cnt(86400000) : 0;
     for (const r of due.results || []) {

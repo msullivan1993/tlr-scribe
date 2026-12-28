@@ -33,6 +33,12 @@ assert.equal(a.checks, undefined); // "place has no town" is not a slip on a rou
 const many = Array.from({ length: 30 }, (_, i) => `37.${300 + i},-81.${200 + i}`).join(";");
 const b = await mcp("post_update", { id: a.id, version: 1, text: post("Mercer County, WV"), image: { pts: many } });
 assert.equal(img(a.id).pts.split(";").length, 30); assert.equal(img(a.id).l2, lines.l2);
+// Up to 120 points: a long night has more than 40 calls.
+{
+  const night = Array.from({ length: 130 }, (_, i) => `37.${300 + i},-81.${200 + i}`).join(";");
+  const z = await mcp("post_create", { text: post("Mercer County, WV"), image: { ...lines, mode: "pins", pts: night } });
+  assert.equal(img(z.id).pts.split(";").length, 120); assert.equal(parsePoints(night).length, 120);
+}
 // A point far from the rest is pointed out.
 const far = await mcp("post_update", { id: a.id, version: b.version, text: post("Mercer County, WV"), image: { pts: "37.31,-81.25;37.25,-81.20;39.31,-81.25" } });
 assert.match(far.image, /WARNING: 39\.310,-81\.250/);

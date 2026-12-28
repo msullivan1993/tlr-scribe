@@ -95,7 +95,7 @@ export function buildSvg({ line1, line2, line3, accent, mapPngBase64, logoPngBas
 // STORM MAP (mode=pins): one map for a roundup of many calls. pts = "lat,lon;lat,lon~;...": a pin for each call, or with
 // a trailing ~ a soft circle for a call known only by its community or area. The Worker draws the marks itself, over a
 // plain Mapbox map, so they stay large enough to read in a phone feed.
-export const MAX_POINTS = 40;
+export const MAX_POINTS = 120;
 export function parsePoints(v) {
   const out = [], seen = new Set();
   for (const raw of String(v || "").split(";")) {
