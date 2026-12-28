@@ -6519,6 +6519,7 @@ const SETTINGS = [
   ruleStg("STORM_ROUNDUP", "enum", "Storm roundups", "region: one roundup for every affected county · county: one per county.", { options: ["region", "county"] }),
   ruleStg("STORM_AUTO_POST", "enum", "Storm roundups auto-post", "off: a roundup is always a draft · winter: Winter Weather Calls roundups auto-post, with every county in them on the auto-post list · all: Storm Damage and Flooding roundups too.", { options: ["off", "winter", "all"] }),
   ruleStg("STORM_THRESHOLD", "text", "Storm mode starts at", "Storm calls in one county within 60 minutes, at weather level 0 / 1 / 2, e.g. 5 / 4 / 3.", { pattern: "^\\d{1,2} / \\d{1,2} / \\d{1,2}$" }),
+  ruleStg("STORM_JOIN_CALLS", "int", "Calls for a county to join a roundup", "Storm calls within 60 minutes that let a nearby county join a roundup that is already open.", { min: 1, max: 10 }),
   ruleStg("STORM_END_HOURS", "int", "Storm mode ends after (hours)", "This long after the last storm call.", { min: 1, max: 24 }),
   ...BOT_CATEGORIES.map((c) => catStg(c, false)),
   ...BOT_SENSITIVE.map((c) => catStg(c, true)),

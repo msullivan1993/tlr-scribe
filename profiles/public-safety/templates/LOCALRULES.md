@@ -52,6 +52,7 @@ SETTINGS (the review page's Settings tab can set each of these and every CATEGOR
 - STORM_ROUNDUP: region   (region = one storm roundup post for every affected county; county = a separate roundup per county)
 - STORM_AUTO_POST: off   (off = a storm roundup is always a draft; winter = Winter Weather Calls roundups auto-post when every county in them may auto-post; all = Storm Damage and Flooding roundups too)
 - STORM_THRESHOLD: 5 / 4 / 3   (storm calls in one county within 60 minutes that start storm mode at weather level 0 / 1 / 2)
+- STORM_JOIN_CALLS: 2   (storm calls within 60 minutes that let a neighbouring county join a region roundup that is already open)
 - STORM_END_HOURS: 2   (storm mode ends this long after the last storm call)
 
 CATEGORIES (what each kind of incident does on this page; RULES.md FILTER says what each one covers)
