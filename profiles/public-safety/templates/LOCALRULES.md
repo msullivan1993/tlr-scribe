@@ -50,6 +50,7 @@ SETTINGS (the review page's Settings tab can set each of these and every CATEGOR
 - IMAGES: on   (off = no map images; on = a map image on every new incident post, drafts and auto-posts; older "drafts"/"all" also mean on)
 - STORM_MODE: on   (off = storm calls are always handled one by one)
 - STORM_ROUNDUP: region   (region = one storm roundup post for every affected county; county = a separate roundup per county)
+- STORM_AUTO_POST: off   (off = a storm roundup is always a draft; winter = Winter Weather Calls roundups auto-post when every county in them may auto-post; all = Storm Damage and Flooding roundups too)
 - STORM_THRESHOLD: 5 / 4 / 3   (storm calls in one county within 60 minutes that start storm mode at weather level 0 / 1 / 2)
 - STORM_END_HOURS: 2   (storm mode ends this long after the last storm call)
 

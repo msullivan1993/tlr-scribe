@@ -3990,7 +3990,7 @@ function mapHold(env, imageJson) {
   if (!imagesOn(env)) return null;
   const img = typeof imageJson === "string" ? safeParse(imageJson || "null") : imageJson;
   if (!img) return "no map image";
-  if (!(img.lat && img.lon)) return "map point not found";
+  if (!(img.lat && img.lon) && !(img.mode === "pins" && img.pts)) return "map point not found";
   return null;
 }
 // Image URLs are SIGNED (sig = HMAC-SHA256 of the parameters with IMAGE_KEY), so the key itself never leaves
@@ -5271,7 +5271,8 @@ async function checkLiveDrift(env, db, cur, newText, redraw = false) {
   const base = await db.prepare("SELECT text FROM post_versions WHERE post_id = ?1 AND by <> 'bot' ORDER BY version DESC LIMIT 1").bind(cur.id).first();
   if (!base) return;
   const { removed, added } = liveDiff(base.text, newText);
-  const maxAdd = Number(env.LIVE_EDIT_TOTAL_ADD || 1500);
+  // A storm roundup grows by a bullet per call for as long as the storm lasts, so it gets three times the room.
+  const maxAdd = Number(env.LIVE_EDIT_TOTAL_ADD || 1500) * (ROUNDUP.test(String(cur.text)) ? 3 : 1);
   const maxRemove = Math.max(Number(env.LIVE_EDIT_TOTAL_REMOVE || 600), Math.floor(String(base.text).length * 0.35));
   if (added > maxAdd || removed > maxRemove) {
     throw new Error(`refused: the bot's edits to live post ${cur.id} would together ${added > maxAdd ? `add ${added} characters` : `remove ${removed} characters`} since a person last approved it (limit ${added > maxAdd ? maxAdd : maxRemove}). Leave further changes to the owner and say so in the run log.`);
@@ -5377,12 +5378,38 @@ function gunfireHold(t) {
   if (!GUNFIRE_RESOLVED.test(newest) || GUNFIRE_UNRESOLVED.test(newest)) return "shots fired post not resolved yet (needs a person in custody or the scene secure in the newest line)";
   return null;
 }
+// STORM ROUNDUPS (WEATHER MODE) may auto-post when the rules' STORM_AUTO_POST says so. Every county in one (the header's
+// and the lines above the bullets) must be a county that may auto-post: one draft-only county keeps the whole post a draft.
+const ROUNDUP = /^\S+\s+(Storm Damage|Flooding|Winter Weather) Calls · Multiple locations · /iu;
+function roundupCounties(text) {
+  const lines = String(text || "").split("\n").map((l) => l.trim());
+  const one = /([A-Z][^,·•;]{0,39}? (?:County|Parish|Borough)), ([A-Z]{2})\b/g;
+  const out = new Set();
+  for (const l of [lines[0], ...lines.slice(1).filter((l) => /^[^,•]{1,40} (?:County|Parish|Borough), [A-Z]{2}$/.test(l))])
+    for (const m of l.matchAll(one)) out.add(`${m[1].replace(/^and /i, "")}, ${m[2]}`);
+  return [...out];
+}
+// The roundup's counties that may not auto-post.
+function roundupDraftOnly(env, text) {
+  const list = (v) => String(v || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const never = list(env.AUTO_POST_DRAFT_ONLY_COUNTIES), allowed = list(env.AUTO_POST_COUNTIES);
+  return roundupCounties(text).filter((c) => never.includes(c.toLowerCase()) || (allowed.length && !allowed.includes(c.toLowerCase())));
+}
+function roundupHold(env, text) {
+  const mode = String(env.STORM_AUTO_POST || "").trim().toLowerCase(); // empty = the bot follows LOCALRULES.md
+  if (mode === "off") return "STORM_AUTO_POST is off";
+  if (mode === "winter" && !/^winter/i.test(ROUNDUP.exec(text)[1])) return "STORM_AUTO_POST is winter: only Winter Weather Calls auto-post";
+  if (!roundupCounties(text).length) return "the roundup names no county";
+  const no = roundupDraftOnly(env, text);
+  return no.length ? `the roundup has a county that may not auto-post: ${no.join("; ")}` : null;
+}
 function autoPostHold(env, text, image = null) {
   const t = String(text || "").split(FOOTER_START)[0];
   const lines = imageLines(image);
   if (lines) { const h = contentHold(lines); if (h) return `${h} in the map image text`; }
   { const h = contentHold(t); if (h) return h; }
   { const h = gunfireHold(t); if (h) return h; }
+  if (ROUNDUP.test(t)) return roundupHold(env, t);
   const header = t.split("\n")[0].toLowerCase();
   for (const c of String(env.AUTO_POST_DRAFT_ONLY_COUNTIES || "").split(";").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
     if (header.includes(c)) return "draft-only county";
@@ -6248,6 +6275,13 @@ async function postTool(name, a, env) {
     const incidentId = a.incident_id == null ? null : Number(a.incident_id);
     const dupMin = String(env.DUPLICATE_POST_MINUTES ?? "").trim() === "0" ? 0 : envNum(env, "DUPLICATE_POST_MINUTES", 30);
     const key = dupMin > 0 ? dupKey(text) : null;
+    // Two overlapping runs starting the same storm's roundup: the second is told to add to the first.
+    if (asked && ROUNDUP.test(text)) {
+      const mine = roundupCounties(text);
+      const open = ((await db.prepare("SELECT id, state, text FROM posts WHERE created_at > ?1 AND state IN ('scheduled', 'publishing', 'published') ORDER BY id").bind(now - 30 * 60000).all()).results || [])
+        .find((p) => ROUNDUP.test(p.text) && roundupCounties(p.text).some((c) => mine.includes(c)));
+      if (open) throw new Error(`Nothing was saved: roundup post ${open.id} (${open.state}) is already open for this storm. Read it with post_list and add your bullets to it with post_update.`);
+    }
     let r = null;
     for (let i = 0; i < 5 && !r; i++) {
       const seen = Number((await db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM posts").first()).n);
@@ -6281,6 +6315,11 @@ async function postTool(name, a, env) {
     const text = cur.state === "published" ? raw : applyFooter(env, raw);
     if (!text) throw new Error("text is required");
     if (postChange(cur.text, text).kind === "timeout") await refuseUnsettled(env, db, Date.now(), cur.incident_id, "time out");
+    // A roundup that is auto-posting never takes in a county that may not auto-post. One the owner published may.
+    if (ROUNDUP.test(text) && (cur.state === "scheduled" || (cur.state === "published" && cur.published_by === "worker"))) {
+      const had = roundupDraftOnly(env, cur.text), no = roundupDraftOnly(env, text).filter((c) => !had.includes(c));
+      if (no.length) throw new Error(`refused: post ${cur.id} is an auto-posted roundup and ${no.join("; ")} may not auto-post. Leave that county's calls out of it and put them in the draft roundup for the draft-only counties (WEATHER MODE, AUTO-POSTING A ROUNDUP).`);
+    }
     let row, mapNote = null, imageNotice = null;
     const mergeImage = (img) => {
       // A partial image (e.g. only a new q) keeps the current lines and emoji instead of wiping them.
@@ -6474,6 +6513,7 @@ const SETTINGS = [
   ruleStg("IMAGES", "enum", "Bot asks for map images", "on: a map image on every new incident post. How images look is under Images.", { options: ONOFF }),
   ruleStg("STORM_MODE", "enum", "Storm mode", "off: storm calls are always handled one by one.", { options: ONOFF }),
   ruleStg("STORM_ROUNDUP", "enum", "Storm roundups", "region: one roundup for every affected county · county: one per county.", { options: ["region", "county"] }),
+  ruleStg("STORM_AUTO_POST", "enum", "Storm roundups auto-post", "off: a roundup is always a draft · winter: Winter Weather Calls roundups auto-post, with every county in them on the auto-post list · all: Storm Damage and Flooding roundups too.", { options: ["off", "winter", "all"] }),
   ruleStg("STORM_THRESHOLD", "text", "Storm mode starts at", "Storm calls in one county within 60 minutes, at weather level 0 / 1 / 2, e.g. 5 / 4 / 3.", { pattern: "^\\d{1,2} / \\d{1,2} / \\d{1,2}$" }),
   ruleStg("STORM_END_HOURS", "int", "Storm mode ends after (hours)", "This long after the last storm call.", { min: 1, max: 24 }),
   ...BOT_CATEGORIES.map((c) => catStg(c, false)),

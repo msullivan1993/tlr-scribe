@@ -68,6 +68,39 @@ assert.match(await live(add(ver().text, "Fir Road")), /^ERR error: refused: post
 assert.match((await live(ver().text, "37.31,-81.25;37.25,-81.20;37.30,-81.22;37.28,-81.21")).image, /4 points marked/); // the redraw still goes through
 assert.match(await live(ver().text, "37.31,-81.25;37.25,-81.20"), /^ERR error: refused: the image of live post \d+ was already edited 2 times/); // with its own limit
 for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "LIVE_EDIT_MAX_PER_HOUR"]) delete env[k];
+// AUTO-POSTING A ROUNDUP: scheduled with pins (no single lat/lon), published when due; a county that may not auto-post,
+// in the header or only above the bullets, keeps it a draft and can't join it later.
+{
+  Object.assign(env, { AUTO_POST_COUNTIES: "Mercer County, WV; Raleigh County, WV", STORM_AUTO_POST: "winter", IMAGES: "on" });
+  const winter = (area, lines, kind = "Winter Weather") => `⚠️ ${kind} Calls · Multiple locations · ${area} · Dec 27, 2026, 7:05 PM\n\nCrews are responding to slide-offs.\n\n${lines.map((c) => `${c}\n• Oak Road: stuck vehicle (7:10 PM)`).join("\n\n")}\n\nInformation is from live scanner transcriptions and may not be complete or accurate.`;
+  const M = "Mercer County, WV", R = "Raleigh County, WV", G = "Greenbrier County, WV";
+  const image = { ...lines, l1: "WINTER WEATHER", mode: "pins", pts: "37.31,-81.25;37.25,-81.20" };
+  sq.prepare("UPDATE posts SET created_at = 1").run(); // the roundups above are another storm's
+  const make = (text) => mcp("post_create", { text, image, auto_post_minutes: 10 });
+  assert.match((await make(winter(`${M} and ${G}`, [M, G]))).held, /may not auto-post: Greenbrier County, WV;/);
+  assert.match((await make(winter("Example Area", [M, G]))).held, /Greenbrier/);
+  assert.match((await make(winter("Example Area", []))).held, /names no county/);
+  assert.match((await make(winter(M, [M], "Storm Damage"))).held, /STORM_AUTO_POST is winter/);
+  env.STORM_AUTO_POST = "off"; assert.match((await make(winter(M, [M]))).held, /is off/); env.STORM_AUTO_POST = "winter";
+  const ok = await make(winter(`${M} and ${R}`, [M, R]));
+  assert.equal(ok.state, "scheduled"); assert.equal(ok.held, undefined); assert.equal(ok.map_warning, undefined);
+  assert.match(await make(winter(M, [M])), /roundup post \d+ \(scheduled\) is already open/); // an overlapping run
+  const joined = winter(`${M}, ${R} and ${G}`, [M, R, G]);
+  assert.match(await mcp("post_update", { id: ok.id, version: 1, text: joined }), /may not auto-post/);
+  sq.prepare("UPDATE posts SET state = 'published', published_by = 'worker' WHERE id = ?").run(ok.id);
+  assert.match(await mcp("post_update", { id: ok.id, version: 1, text: joined }), /may not auto-post/);
+  // Due: the cron's own checks let a pins map through.
+  sq.prepare("UPDATE posts SET state = 'scheduled', published_by = NULL, auto_post_at = 1 WHERE id = ?").run(ok.id);
+  Object.assign(env, { PUBLISHER: "publer", PUBLER_KEY: "k", PUBLER_WORKSPACE: "w", PUBLER_ACCOUNTS: "1" });
+  const jobs = []; await W.scheduled({ cron: "* * * * *" }, env, { waitUntil: (p) => jobs.push(p) }); await Promise.allSettled(jobs);
+  const after = sq.prepare("SELECT state, note FROM posts WHERE id = ?").get(ok.id);
+  assert.ok(!/^held/.test(after.note || "") && after.state !== "draft", JSON.stringify(after));
+  // One the owner published takes any county, and a roundup has room to grow.
+  sq.prepare("UPDATE posts SET state = 'published', fb_id = 'publer:9', published_by = 'owner', published_at = 1 WHERE id = ?").run(ok.id);
+  const v = sq.prepare("SELECT version FROM posts WHERE id = ?").get(ok.id).version;
+  assert.equal((await mcp("post_update", { id: ok.id, version: v, text: joined })).state, "published");
+  for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "AUTO_POST_COUNTIES", "STORM_AUTO_POST", "IMAGES"]) delete env[k];
+}
 // The review page's preview passes the points on to the image Worker.
 await W.fetch(new Request("https://x/review/api/image?mode=pins&l1=X&pts=" + encodeURIComponent("37.31,-81.25;37.25,-81.20~"), { headers: { Cookie: "scribe_review=rt" } }), env, {});
 assert.equal(drawn[0].get("pts"), "37.310,-81.250;37.250,-81.200~");
