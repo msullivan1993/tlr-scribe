@@ -2669,6 +2669,11 @@ async function noteGet(env, key) {
 const STORM_MAX = 60000;
 function stormEdit(cur, a) {
   const one = (s) => String(s ?? "").replace(/\s*\n\s*/g, " ").trim();
+  // A client that still holds the old tool list sends the lists as one JSON string.
+  const list = (v) => {
+    if (typeof v === "string") { try { v = JSON.parse(v); } catch { v = v.split("\n"); } }
+    return v == null ? [] : Array.isArray(v) ? v : [v];
+  };
   const byLine = a.status != null || a.add != null || a.replace != null;
   if (a.text != null && byLine) throw new Error("refused: send either text (the whole tracker) or status/add/replace, not both.");
   if (a.text == null && !byLine) throw new Error("refused: nothing to save. Send add, replace or status; text \"\" clears the tracker.");
@@ -2676,7 +2681,7 @@ function stormEdit(cur, a) {
   if (!byLine) out = String(a.text).trim();
   else {
     const lines = String(cur || "").split("\n").filter((l) => l.trim());
-    for (const r of a.replace || []) {
+    for (const r of list(a.replace)) {
       const find = one(r && r.find);
       const hits = find ? lines.map((l, i) => (l.startsWith(find) ? i : -1)).filter((i) => i >= 0) : [];
       if (hits.length !== 1) throw new Error(`refused: "${find.slice(0, 80)}" starts ${hits.length} tracker lines, it must start exactly one. Nothing was saved.`);
@@ -2686,7 +2691,7 @@ function stormEdit(cur, a) {
     if (one(a.status)) { if (/^🌩/u.test(lines[0] || "")) lines[0] = one(a.status); else lines.unshift(one(a.status)); }
     if (!/^🌩/u.test(lines[0] || "")) lines.unshift("🌩️ STORM · watching");
     // The same line sent twice (a retry) is kept once.
-    for (const l of a.add || []) if (one(l) && !lines.includes(one(l))) lines.push(one(l));
+    for (const l of list(a.add)) if (one(l) && !lines.includes(one(l))) lines.push(one(l));
     out = lines.join("\n");
   }
   if (out.length > STORM_MAX) throw new Error(`refused: the storm tracker would be ${out.length} characters (limit ${STORM_MAX}). Nothing was saved. Delete lines of calls cleared long ago, then send it again.`);

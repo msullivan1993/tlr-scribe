@@ -134,8 +134,10 @@ for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS
   await mcp("storm_save", { add: ["7:09 PM | A | dip |\n stuck | open"], replace: [{ find: "7:01 PM | A", line: "7:01 PM | A | hill | stuck | cleared" }, { find: "7:02 PM", line: "" }] });
   assert.equal(await tracker(), "🌩️ STORM · ACTIVE since 7:05 PM\n7:01 PM | A | hill | stuck | cleared\n7:09 PM | A | dip | stuck | open");
   assert.equal((await mcp("storm_save", { add: ["7:09 PM | A | dip | stuck | open"] })).lines, 3); // a retry adds nothing
+  assert.equal((await mcp("storm_save", { add: '["7:11 PM | A | ridge | stuck | open"]', replace: '[{"find":"7:09 PM","line":""}]' })).lines, 3); // lists sent as text
+  assert.ok((await tracker()).endsWith("\n7:11 PM | A | ridge | stuck | open"));
   const before = await tracker();
-  for (const [args, why] of [[{ add: ["x"], replace: [{ find: "7:0", line: "" }] }, /starts 2 tracker lines/], [{ replace: [{ find: "", line: "" }] }, /starts 0/], [{}, /nothing to save/], [{ text: "a", add: ["b"] }, /not both/]])
+  for (const [args, why] of [[{ add: ["x"], replace: [{ find: "7:", line: "" }] }, /starts 2 tracker lines/], [{ replace: [{ find: "", line: "" }] }, /starts 0/], [{}, /nothing to save/], [{ text: "a", add: ["b"] }, /not both/]])
     assert.match(await mcp("storm_save", args), why);
   assert.equal(await tracker(), before);
   const big = Array.from({ length: 200 }, (_, i) => `8:00 PM | Mercer County, WV | road number ${i} | several vehicles in the ditch, tow truck called | open`);
