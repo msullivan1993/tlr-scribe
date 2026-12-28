@@ -155,6 +155,9 @@ for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS
   sq.prepare("UPDATE posts SET state = 'draft', image = ? WHERE id = ?").run(JSON.stringify({ e: "⚠️", l1: "WINTER WEATHER", l3: "Mercer Co, WV", mode: "pins", pts: "37.400,-81.100;37.500,-81.000~" }), ok.id);
   await mcp("post_update", { id: ok.id, version: row().version, lines: { add: [{ under: county, line: "Fir Road: tree down (3:11 AM)" }] }, image: { add_pts: "37.600,-80.900;37.400,-81.100" } });
   assert.equal(JSON.parse(row().image).pts, "37.400,-81.100;37.500,-81.000~;37.600,-80.900");
+  const same = row().text; // the image alone, with no text
+  assert.equal((await mcp("post_update", { id: ok.id, version: row().version, image: { add_pts: "37.700,-80.800" } })).state, "draft");
+  assert.equal(JSON.parse(row().image).pts.split(";").length, 4); assert.equal(row().text, same);
   for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "AUTO_POST_COUNTIES", "STORM_AUTO_POST", "IMAGES"]) delete env[k];
 }
 // THE STORM TRACKER is changed line by line; a long one is kept whole, and nothing is ever cut without a word.

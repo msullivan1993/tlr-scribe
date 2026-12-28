@@ -6302,7 +6302,7 @@ const POST_TOOLS = [
     name: "post_update",
     description: "Replace a post's text (draft, scheduled or published; a published post is edited on Facebook), or change single lines of it with lines. version must be the version you just read; if the post changed since (an owner edit), the update is refused and you must read it again and apply your change to the current text. image may be changed on any post (a new q is looked up again; the answer's image says where the map landed). On a published post the new image is swapped on Facebook (posts made with an attached photo); the answer's image says whether it was, and an older post keeps its photo for the owner to replace by hand. When an edit to a published post changes what the image shows (place, town, label), send the matching image too. With a lat/lon image, image says what is at the point (city or village, community, Ohio township) for a place with no town. checks: header-line slips the Worker could not fix (no town, \"State Route\" outside Ohio, a block not ending in 00); fix them with post_update.",
     inputSchema: { type: "object", required: ["id", "version"], properties: {
-      id: { type: "integer" }, version: { type: "integer" }, text: { type: "string", description: "The whole new text. Leave it out when you send lines." },
+      id: { type: "integer" }, version: { type: "integer" }, text: { type: "string", description: "The whole new text. Leave it out when you send lines, or to change only the image." },
       lines: { type: "object", description: "In place of text, for a long post (a storm roundup): only the lines that change.", properties: {
         add: { type: "array", items: { type: "object", required: ["under", "line"], properties: { under: { type: "string", description: "The county line the bullet goes under, as in the post: \"Mercer County, WV\"" }, line: { type: "string" } } } },
         replace: { type: "array", items: { type: "object", required: ["find", "line"], properties: { find: { type: "string", description: "The start of one line, enough to match only that line" }, line: { type: "string", description: "The whole new line; \"\" takes a bullet out" } } } },
@@ -6432,7 +6432,7 @@ async function postTool(name, a, env) {
       throw new Error(`post ${cur.id} changed since you read it (${who}; now version ${cur.version}). Read it again with post_list and apply your change to the current text; never undo the owner's edits.`);
     }
     if (a.lines != null && a.text != null) throw new Error("refused: send either text (the whole post) or lines, not both.");
-    const raw = tidyPostText(a.lines != null ? patchLines(cur.text, a.lines) : String(a.text || "").trim(), cur.text);
+    const raw = tidyPostText(a.lines != null ? patchLines(cur.text, a.lines) : a.text == null && a.image ? String(cur.text) : String(a.text || "").trim(), cur.text);
     const text = cur.state === "published" ? raw : applyFooter(env, raw);
     if (!text) throw new Error("text is required");
     if (postChange(cur.text, text).kind === "timeout") await refuseUnsettled(env, db, Date.now(), cur.incident_id, "time out");
