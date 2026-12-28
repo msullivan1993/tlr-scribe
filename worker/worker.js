@@ -226,7 +226,8 @@
  *   LIVE_EDIT_MAX_PER_HOUR (3), LIVE_EDIT_TOTAL_ADD (1500), LIVE_EDIT_TOTAL_REMOVE (600, or 35%)  Limits over
  *                       all the bot's edits to one live post: per hour, and in total since a person last
  *                       approved its text (the published version or the owner's latest edit).
- *                       A storm roundup gets twice each size limit, and three times LIVE_EDIT_TOTAL_ADD.
+ *                       A storm roundup gets twice each one-edit size limit, three times the edits per hour
+ *                       and ten times LIVE_EDIT_TOTAL_ADD; LIVE_EDIT_TOTAL_REMOVE does not apply to it.
  *   PRAYERS             "on" to turn on the 🙏 prayer tracker, a just-for-fun count of "prayers" comments on your
  *                       posts (needs pages_read_user_content). Default off: no tab, no Facebook comment reads.
  *   PRAYER_EVERY_MINUTES (15), PRAYER_DAYS (3)  How often it checks and how far back posts are recounted.
@@ -2661,6 +2662,36 @@ async function noteGet(env, key) {
   const row = db ? await db.prepare("SELECT text, updated_at FROM notes WHERE key = ?1").bind(key).first() : null;
   return row || null;
 }
+// THE STORM TRACKER is one line per call. It used to be replaced whole and cut at 8,000 characters without a word, so
+// a busy storm lost its last lines and later runs stopped saving (2026-12-27). Now runs send only the lines that
+// change, and a tracker that is too long is refused, never cut.
+const STORM_MAX = 60000;
+function stormEdit(cur, a) {
+  const one = (s) => String(s ?? "").replace(/\s*\n\s*/g, " ").trim();
+  const byLine = a.status != null || a.add != null || a.replace != null;
+  if (a.text != null && byLine) throw new Error("refused: send either text (the whole tracker) or status/add/replace, not both.");
+  if (a.text == null && !byLine) throw new Error("refused: nothing to save. Send add, replace or status; text \"\" clears the tracker.");
+  let out;
+  if (!byLine) out = String(a.text).trim();
+  else {
+    const lines = String(cur || "").split("\n").filter((l) => l.trim());
+    for (const r of a.replace || []) {
+      const find = one(r && r.find);
+      const hits = find ? lines.map((l, i) => (l.startsWith(find) ? i : -1)).filter((i) => i >= 0) : [];
+      if (hits.length !== 1) throw new Error(`refused: "${find.slice(0, 80)}" starts ${hits.length} tracker lines, it must start exactly one. Nothing was saved.`);
+      const line = one(r.line);
+      if (line) lines[hits[0]] = line; else lines.splice(hits[0], 1);
+    }
+    if (one(a.status)) { if (/^🌩/u.test(lines[0] || "")) lines[0] = one(a.status); else lines.unshift(one(a.status)); }
+    if (!/^🌩/u.test(lines[0] || "")) lines.unshift("🌩️ STORM · watching");
+    // The same line sent twice (a retry) is kept once.
+    for (const l of a.add || []) if (one(l) && !lines.includes(one(l))) lines.push(one(l));
+    out = lines.join("\n");
+  }
+  if (out.length > STORM_MAX) throw new Error(`refused: the storm tracker would be ${out.length} characters (limit ${STORM_MAX}). Nothing was saved. Delete lines of calls cleared long ago, then send it again.`);
+  return out;
+}
+
 async function noteSet(env, key, text) {
   const db = await store(env);
   if (!db) return false;
@@ -2825,8 +2856,13 @@ const MCP_TOOLS = [
   },
   {
     name: "storm_save",
-    description: "Replace the storm tracker text (WEATHER MODE). Send an empty text to clear it.",
-    inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } },
+    description: "Change the storm tracker (WEATHER MODE). Usual way, line by line, every other line stays as it is: status = the new first line; add = new call lines, put at the end; replace = [{find, line}], find = the start of one existing line (enough of it to match only that line), line = what it becomes (\"\" deletes it). All of a call's changes are saved, or none. text replaces the WHOLE tracker (a new one; \"\" clears it at the end of the storm): never send it to add or update lines. The answer says how many lines the tracker now has.",
+    inputSchema: { type: "object", properties: {
+      status: { type: "string" },
+      add: { type: "array", items: { type: "string" } },
+      replace: { type: "array", items: { type: "object", required: ["find", "line"], properties: { find: { type: "string" }, line: { type: "string" } } } },
+      text: { type: "string" },
+    } },
   },
 ];
 
@@ -3712,8 +3748,13 @@ async function mcpTool(name, a, env) {
     return { id: r.id, saved: true };
   }
   if (name === "storm_save") {
-    await noteSet(env, "storm", String(a.text || "").slice(0, 8000));
-    return { saved: true };
+    const cur = await noteGet(env, "storm");
+    const next = stormEdit(cur ? cur.text : "", a);
+    // The tracker must not have changed since it was read (an urgent and a main run can overlap).
+    const now = await noteGet(env, "storm");
+    if ((now ? now.text : "") !== (cur ? cur.text : "")) throw new Error("refused: another run changed the storm tracker just now; nothing was saved. Send the same storm_save again.");
+    await noteSet(env, "storm", next);
+    return { saved: true, lines: next ? next.split("\n").length : 0 };
   }
   throw new Error(`unknown tool ${name}`);
 }
@@ -5234,7 +5275,9 @@ function liveDiff(oldText, newText) {
   return { removed, added };
 }
 // A storm roundup is rewritten as the storm goes on (a bullet per call, merged duplicates, corrected locations), so each
-// of these limits is twice as wide for it, and the total it may grow by three times (owner 2026-12-27, live post 2301).
+// of these limits is twice as wide for it. Over the whole storm it may be edited three times as often as another post,
+// grow ten times as much, and has no limit on what is replaced in total: one storm outlasts any fixed total, and at
+// the old ones the post stood still while calls came in (owner 2026-12-27, live post 2301).
 const roundupRoom = (text) => (ROUNDUP.test(String(text)) ? 2 : 1);
 function checkLiveEdit(env, oldText, newText) {
   const a = String(oldText), b = String(newText);
@@ -5266,7 +5309,8 @@ function checkLiveTimeout(env, cur, newText, now = Date.now()) {
 const REDRAW_NOTE = "image redrawn";
 async function checkLiveDrift(env, db, cur, newText, redraw = false) {
   const hourAgo = Date.now() - 3600000;
-  const maxPerHour = envNum(env, "LIVE_EDIT_MAX_PER_HOUR", 3);
+  const storm = ROUNDUP.test(String(cur.text));
+  const maxPerHour = envNum(env, "LIVE_EDIT_MAX_PER_HOUR", 3) * (storm ? 3 : 1);
   const n = await db.prepare("SELECT COUNT(*) AS n FROM post_versions WHERE post_id = ?1 AND by = 'bot' AND at >= ?2 AND at >= ?3 AND (COALESCE(note, '') = ?4) = ?5")
     .bind(cur.id, hourAgo, Number(cur.published_at || 0), REDRAW_NOTE, redraw ? 1 : 0).first();
   if (n && Number(n.n) >= maxPerHour) {
@@ -5276,8 +5320,8 @@ async function checkLiveDrift(env, db, cur, newText, redraw = false) {
   const base = await db.prepare("SELECT text FROM post_versions WHERE post_id = ?1 AND by <> 'bot' ORDER BY version DESC LIMIT 1").bind(cur.id).first();
   if (!base) return;
   const { removed, added } = liveDiff(base.text, newText);
-  const maxAdd = Number(env.LIVE_EDIT_TOTAL_ADD || 1500) * (ROUNDUP.test(String(cur.text)) ? 3 : 1);
-  const maxRemove = roundupRoom(cur.text) * Math.max(Number(env.LIVE_EDIT_TOTAL_REMOVE || 600), Math.floor(String(base.text).length * 0.35));
+  const maxAdd = Number(env.LIVE_EDIT_TOTAL_ADD || 1500) * (storm ? 10 : 1);
+  const maxRemove = storm ? Infinity : Math.max(Number(env.LIVE_EDIT_TOTAL_REMOVE || 600), Math.floor(String(base.text).length * 0.35));
   if (added > maxAdd || removed > maxRemove) {
     throw new Error(`refused: the bot's edits to live post ${cur.id} would together ${added > maxAdd ? `add ${added} characters` : `remove ${removed} characters`} since a person last approved it (limit ${added > maxAdd ? maxAdd : maxRemove}). Leave further changes to the owner and say so in the run log.`);
   }

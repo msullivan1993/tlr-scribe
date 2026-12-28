@@ -64,9 +64,12 @@ let L = await live(add(ver().text, "Oak Road"), "37.31,-81.25;37.25,-81.20;37.30
 assert.equal(L.checks, undefined); assert.match(L.image, /3 points marked/);
 L = await live(add(ver().text, "Elm Road", "Ash Road"));
 assert.match(L.checks.join(), /not redrawn for the new calls \(Elm Road; Ash Road\)/); // 2 text edits: the redraw between them didn't count
-assert.match(await live(add(ver().text, "Fir Road")), /^ERR error: refused: post \d+ is live and was already edited 2 times/);
+// A roundup gets three times the edits an hour (2 set, so 6), text and redraws each.
+for (const r of ["Pine Road", "Beech Road", "Birch Road", "Cedar Road"]) assert.equal((await live(add(ver().text, r))).state, "published");
+assert.match(await live(add(ver().text, "Fir Road")), /^ERR error: refused: post \d+ is live and was already edited 6 times/);
 assert.match((await live(ver().text, "37.31,-81.25;37.25,-81.20;37.30,-81.22;37.28,-81.21")).image, /4 points marked/); // the redraw still goes through
-assert.match(await live(ver().text, "37.31,-81.25;37.25,-81.20"), /^ERR error: refused: the image of live post \d+ was already edited 2 times/); // with its own limit
+for (let i = 1; i <= 4; i++) assert.match((await live(ver().text, `37.31,-81.25;37.25,-81.2${i}`)).image, /2 points marked/);
+assert.match(await live(ver().text, "37.31,-81.25;37.25,-81.20"), /^ERR error: refused: the image of live post \d+ was already edited 6 times/); // with its own limit
 for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "LIVE_EDIT_MAX_PER_HOUR"]) delete env[k];
 // AUTO-POSTING A ROUNDUP: scheduled with pins (no single lat/lon), published when due; a county that may not auto-post,
 // in the header or only above the bullets, keeps it a draft and can't join it later.
@@ -108,7 +111,33 @@ for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS
   assert.match(await mcp("post_update", { id: ok.id, version: lv, text: long.replace(bullets(30), bullets(5)) }), /^ERR error: refused: .* removes? \d+ characters/);
   const some = await mcp("post_update", { id: ok.id, version: lv, text: long.replace(bullets(30), bullets(18)) });
   assert.equal(some.state, "published", JSON.stringify(some));
+  // Over a whole storm there is no total on what is replaced: the next small edit is not refused for the ones before it.
+  sq.prepare("UPDATE post_versions SET at = 1").run();
+  let last = some;
+  for (const n of [11, 5, 2]) {
+    last = await mcp("post_update", { id: ok.id, version: last.version, text: long.replace(bullets(30), bullets(n)) });
+    assert.equal(last.state, "published", JSON.stringify(last));
+  }
   for (const k of ["PUBLISHER", "PUBLER_KEY", "PUBLER_WORKSPACE", "PUBLER_ACCOUNTS", "AUTO_POST_COUNTIES", "STORM_AUTO_POST", "IMAGES"]) delete env[k];
+}
+// THE STORM TRACKER is changed line by line; a long one is kept whole, and nothing is ever cut without a word.
+{
+  const tracker = async () => (await mcp("get_work", {})).storm_tracker?.text ?? null;
+  await mcp("storm_save", { text: "" });
+  assert.equal((await mcp("storm_save", { status: "🌩️ STORM · ACTIVE since 7:05 PM", add: ["7:01 PM | A | hill | stuck | open", "7:02 PM | B | bridge | ditch | open"] })).lines, 3);
+  await mcp("storm_save", { add: ["7:09 PM | A | dip |\n stuck | open"], replace: [{ find: "7:01 PM | A", line: "7:01 PM | A | hill | stuck | cleared" }, { find: "7:02 PM", line: "" }] });
+  assert.equal(await tracker(), "🌩️ STORM · ACTIVE since 7:05 PM\n7:01 PM | A | hill | stuck | cleared\n7:09 PM | A | dip | stuck | open");
+  assert.equal((await mcp("storm_save", { add: ["7:09 PM | A | dip | stuck | open"] })).lines, 3); // a retry adds nothing
+  const before = await tracker();
+  for (const [args, why] of [[{ add: ["x"], replace: [{ find: "7:0", line: "" }] }, /starts 2 tracker lines/], [{ replace: [{ find: "", line: "" }] }, /starts 0/], [{}, /nothing to save/], [{ text: "a", add: ["b"] }, /not both/]])
+    assert.match(await mcp("storm_save", args), why);
+  assert.equal(await tracker(), before);
+  const big = Array.from({ length: 200 }, (_, i) => `8:00 PM | Mercer County, WV | road number ${i} | several vehicles in the ditch, tow truck called | open`);
+  await mcp("storm_save", { add: big });
+  assert.ok((await tracker()).length > 15000); assert.ok((await tracker()).endsWith(big.at(-1)));
+  assert.match(await mcp("storm_save", { text: "x".repeat(60001) }), /limit 60000/);
+  assert.ok((await tracker()).endsWith(big.at(-1)));
+  await mcp("storm_save", { text: "" }); assert.equal(await tracker(), null);
 }
 // The review page's preview passes the points on to the image Worker.
 await W.fetch(new Request("https://x/review/api/image?mode=pins&l1=X&pts=" + encodeURIComponent("37.31,-81.25;37.25,-81.20~"), { headers: { Cookie: "scribe_review=rt" } }), env, {});
