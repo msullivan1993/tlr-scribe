@@ -72,6 +72,34 @@ assert.equal(w3.more_waiting, false);
   const five = await got(5);
   assert.ok(five.some((t) => /keyword one/.test(t)) && !five.some((t) => /CHEST PAIN/.test(t)), "the rest in time order");
 }
+// CUSTODY FIRST: with a shooting open, a batch with a custody line on its county's channels, or a state police channel,
+// is read first even behind a long backlog; other counties, earlier lines and other incident types change nothing.
+{
+  sq.prepare("UPDATE items SET status = 'done'").run();
+  const at = (minAgo) => { const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).formatToParts(new Date(Date.now() - minAgo * 60000)).map((x) => [x.type, x.value])); return `${p.month} ${p.day}, ${p.hour}:${p.minute} ${p.dayPeriod}`; };
+  const batch = (ch, minAgo, text) => `📎 CONTEXT (radio traffic, not an alert)\n\n🎙️ ${ch} [1/2] · 🕒 ${at(minAgo)}\n📻 "${text}"`;
+  const add = (body, urgent = 0) => Number(sq.prepare("INSERT INTO items (kind, created_at, status, body, urgent) VALUES ('context', ?1, 'new', ?2, ?3)").run(Date.now(), body, urgent).lastInsertRowid);
+  const open = (type) => Number(sq.prepare("INSERT INTO incidents (created_at, updated_at, title, track) VALUES (?1, ?1, ?2, 'Channels: SO44DSP')").run(Date.now() - 14 * 60000, `${type} · US 52 and County Road 144 · Fayette Township, Lawrence County, OH`).lastInsertRowid);
+  for (let i = 0; i < 40; i++) add(batch("Lawrence OH Public Safety / SO44DSP", 12, "ROUTINE TRAFFIC NUMBER " + i), i < 5 ? 2 : 1);
+  const other = add(batch("Pike OH Public Safety / SO66DISP", 3, "WE HAVE ONE IN CUSTODY"));
+  const early = add(batch("Lawrence OH Public Safety / SO44DSP", 60, "ONE FEMALE IN CUSTODY"));
+  const so = add(batch("Lawrence OH Public Safety / SO44DSP", 3, "DISREGARD THEY HAVE HIM IN CUSTODY NOW"));
+  const osp = add(batch("Ohio State Highway Patrol / PORTSMTH", 4, "52 AND 141 FELONY STOP"));
+  const got = async (n) => (await tool("get_work", { max_items: n })).new_context;
+  assert.ok(!(await got(2)).some((c) => c.id >= other), "no shooting open: the usual order");
+  const crash = open("Vehicle Crash");
+  assert.ok(!(await got(2)).some((c) => c.id >= other), "an open crash does not move custody traffic");
+  const inc = open("Shots Fired");
+  const two = await got(2);
+  assert.deepEqual(two.map((c) => c.id), [so, osp], "the county line and the trooper's stop come first");
+  assert.equal(two[0].custody_lines[0].incident_id, inc);
+  assert.match(two[0].custody_lines[0].text, /IN CUSTODY NOW/);
+  const more = await got(10);
+  assert.ok(!more.some((c) => c.id === other || c.id === early), "another county and a line from before the call wait their turn");
+  assert.ok(more.filter((c) => !c.custody_lines).length === 8);
+  sq.prepare("UPDATE incidents SET status = 'ended' WHERE id IN (?1, ?2)").run(inc, crash);
+  assert.ok(!(await got(2)).some((c) => c.id === so), "back to the usual order once it ends");
+}
 console.log("shortruns ok");
 
 // MODULE HINTS: items whose text needs modules/mile-markers.md carry hints ["mile marker"]; others carry none.

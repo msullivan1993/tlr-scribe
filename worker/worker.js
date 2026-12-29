@@ -89,7 +89,7 @@
  *   PAGE_FIRST_WORDS    Regex that replaces PAGE_FIRST: pages with these words (crash, fire) are read before other
  *                       waiting traffic. Sets the order only; it never wakes a run.
  *   MAX_RUN_MINUTES     A run counts as in progress until its run log arrives, or this long. Default 15.
- *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (urgent alerts, then crash and fire pages first; tones-only alerts with no
+ *   RUN_MAX_ITEMS       Most alerts plus radio batches one run takes (custody lines for an open shooting, urgent alerts, then crash and fire pages first; tones-only alerts with no
  *                       readable transcript ride along without counting). Work still waiting
  *                       when its run log arrives starts the next run at once. Default 15.
  *   --- Backup transcript poller (catches alerts the webhook missed) ---
@@ -632,6 +632,32 @@ function pageFirst(env, body) {
   if (env.PAGE_FIRST_WORDS) { try { re = new RegExp(env.PAGE_FIRST_WORDS, "i"); } catch {} }
   // Only what was said: the header names the channel ("Cabell Fire"), which is not a call type.
   return re.test(String(body || "").split("\n").filter((l) => !l.startsWith("🚨")).join(" "));
+}
+// CUSTODY FIRST: "THEY HAVE HIM IN CUSTODY NOW" is the line a shooting post waits for, but it has no crash, fire or
+// URGENT_CONTEXT word, so its batch waited its turn behind routine traffic while the post was live (Lawrence OH US 52
+// shots fired, 2026-12-29). While an incident of a CUSTODY_TYPE is open, a waiting item with a CUSTODY_WORDS line
+// heard since its dispatch, on its county's channels, a channel in its record or any state police channel (the
+// stop is often another agency's), goes ahead of everything. Order only: it never wakes a run.
+const CUSTODY_TYPE = /\b(SHOTS FIRED|SHOOTING|STABBING|HOMICIDE|ARMED|ROBBERY|PURSUIT|HOSTAGE|BARRICADED?)\b/i;
+const CUSTODY_WORDS = /\b(?:IN|INTO) CUSTODY\b|\bDETAINED\b|\bAPPREHENDED\b|\bARRESTED\b|\bUNDER ARREST\b|\bIN (?:HAND)?CUFFS\b|\bHANDCUFFED\b|\bFELONY (?:TRAFFIC )?STOP\b|\bSCENE (?:IS |HAS BEEN )?(?:NOW )?SECURED?\b/i;
+function custodyScopes(incidents) {
+  return incidents.filter((inc) => CUSTODY_TYPE.test(String(inc.title || "").split("·")[0]))
+    .map((inc) => ({ id: inc.id, scope: outcomeScope(inc) })).filter((x) => x.scope);
+}
+// The open incidents a waiting item's custody line may belong to: [{incident_id, when, channel, text}].
+function custodyLines(scopes, r) {
+  if (!scopes.length || !CUSTODY_WORDS.test(String(r.body || ""))) return [];
+  const out = [];
+  for (const l of tsLines(r.kind, String(r.body).replace(/^📎[^\n]*\n\n/, ""))) {
+    if (!CUSTODY_WORDS.test(l.text)) continue;
+    const min = tsMinutes(l.when, r.created_at), label = l.channel.toUpperCase();
+    if (min == null) continue;
+    for (const { id, scope } of scopes) {
+      if (min < scope.from || !(outcomeInCounty(scope, label) || STATE_POLICE_SYS.test(label.split(" / ")[0]))) continue;
+      out.push({ incident_id: id, when: l.when, channel: l.channel, text: l.text.length > 240 ? l.text.slice(0, 239) + "…" : l.text });
+    }
+  }
+  return out.slice(0, 10);
 }
 // 0 = urgent alert, 1 = crash or fire page, 2 = radio batch with an URGENT_CONTEXT line (urgent 2), 3 = the rest.
 function workRank(env, r) {
@@ -2816,8 +2842,8 @@ const OUTCOMES_CHECKED = { type: "array", items: { type: "string" }, description
 const MCP_TOOLS = [
   {
     name: "get_work",
-    description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first; an item may carry hints: the rules modules its text calls for), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
-    inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default RUN_MAX_ITEMS, 15). Urgent alerts and crash and fire pages come first." } } },
+    description: "Everything a run needs to start: new alerts and new radio-traffic batches (oldest first; an item may carry hints: the rules modules its text calls for, and custody_lines: lines that may say someone is in custody for the open incident named; check that they belong to it, then handle them first), items another run has claimed, open incidents with their tracking notes, the latest weather levels, the storm tracker and the last run log. Read-only.",
+    inputSchema: { type: "object", properties: { max_items: { type: "integer", description: "Most alerts plus batches to return (default RUN_MAX_ITEMS, 15). Custody lines for an open shooting, urgent alerts and crash and fire pages come first." } } },
   },
   {
     name: "claim",
@@ -3493,6 +3519,13 @@ function outcomeScope(inc) {
   return { prefix: `${c[1]} ${c[2]} `.toUpperCase(), state: c[2], from: heard != null && Math.abs(made - heard) < 720 ? heard : made - 15,
     crash: /crash|collision|struck/i.test(title.split("·")[0]), numbers, radios, channels: field("Channels").toUpperCase() };
 }
+// Whether a channel (its label in capitals) is one to listen to for that incident.
+function outcomeInCounty(scope, label) {
+  if (label.startsWith(scope.prefix)) return true;
+  if (/^[^/]+ [A-Z]{2} PUBLIC SAFETY\b/.test(label)) return false; // another county's own system
+  const tg = (label.split(" / ")[1] || "").split(" — ")[0].trim(); // a shared channel (state police) the record lists
+  return tg.length >= 4 && scope.channels.includes(tg);
+}
 function outcomeKind(scope, x) {
   const t = x.up;
   const tied = [...scope.numbers].some((n) => new RegExp(`\\b${n}\\b`).test(t)) || (x.radio && scope.radios.has(x.radio));
@@ -3521,17 +3554,11 @@ async function outcomeLines(db, env, now, incidents) {
     lines.push({ key: `${r.id}:${i}`, min, when: l.when, channel: l.channel, label: l.channel.toUpperCase(), radio: l.radio, text: l.text, up: l.text.toUpperCase(), status: r.status });
   });
   lines.sort((x, y) => x.min - y.min);
-  const inCounty = (scope, x) => {
-    if (x.label.startsWith(scope.prefix)) return true;
-    if (/^[^/]+ [A-Z]{2} PUBLIC SAFETY\b/.test(x.label)) return false; // another county's own system
-    const tg = (x.label.split(" / ")[1] || "").split(" — ")[0].trim(); // a shared channel (state police) the record lists
-    return tg.length >= 4 && scope.channels.includes(tg);
-  };
   for (const { inc, scope } of scoped) {
     const checked = new Set(((await db.prepare("SELECT line FROM outcome_checks WHERE incident_id = ?1").bind(inc.id).all()).results || []).map((r) => r.line));
     const seen = [], found = [];
     for (const x of lines) {
-      if (x.min <= scope.from || !inCounty(scope, x)) continue;
+      if (x.min <= scope.from || !outcomeInCounty(scope, x.label)) continue;
       const k = outcomeKind(scope, x);
       if (!k) continue;
       const words = x.up.replace(/\s+/g, " ").trim();
@@ -3592,13 +3619,16 @@ async function mcpTool(name, a, env) {
         .bind(now, now - urgentRunMs(env)).first());
     }
     if (!urgentRun && env.SEEN) await env.SEEN.put("run:picked", String(now), { expirationTtl: 86400 }); // the woken run started (BACKUP check)
-    // PAGES FIRST (workRank): urgent alerts, then crash and fire pages, then batches with an URGENT_CONTEXT line,
+    const inc = await db.prepare("SELECT id, title, post_ref, track, created_at, updated_at FROM incidents WHERE status = 'open' ORDER BY id").all();
+    // CUSTODY FIRST: while a shooting or the like is open, look through more of the waiting batches for its custody line.
+    const custody = urgentRun ? [] : custodyScopes(inc.results || []);
+    // PAGES FIRST (workRank): a custody line for an open shooting, urgent alerts, then crash and fire pages, then batches with an URGENT_CONTEXT line,
     // then everything else in the order it came in. A batch that only has a keyword takes its turn by time.
     const waitingSql = (where, order, limit) => db.prepare(`SELECT id, kind, created_at, urgent, body FROM items WHERE ${where} AND (status = 'new' OR (status = 'claimed' AND claimed_at < ?1)) ORDER BY ${order} LIMIT ?2`)
       .bind(now - STALE, limit).all();
     const waitAlerts = (await waitingSql(urgentRun ? "kind = 'alert' AND COALESCE(urgent, 0) = 1" : "kind = 'alert'", "COALESCE(urgent, 0) DESC, id", 300)).results || [];
-    const waitContext = urgentRun ? [] : (await waitingSql("kind = 'context'", "CASE WHEN urgent >= 2 THEN 0 ELSE 1 END, id", max + 1)).results || [];
-    const pool = [...waitAlerts, ...waitContext].map((r) => ({ ...r, rank: workRank(env, r) })).sort((x, y) => x.rank - y.rank || x.id - y.id);
+    const waitContext = urgentRun ? [] : (await waitingSql("kind = 'context'", "CASE WHEN urgent >= 2 THEN 0 ELSE 1 END, id", custody.length ? Math.max(max + 1, 100) : max + 1)).results || [];
+    const pool = [...waitAlerts, ...waitContext].map((r) => ({ ...r, custody: custodyLines(custody, r) })).map((r) => ({ ...r, rank: r.custody.length ? -1 : workRank(env, r) })).sort((x, y) => x.rank - y.rank || x.id - y.id);
     const picked = [];
     let counted = 0, tones = 0;
     for (const r of pool) {
@@ -3609,7 +3639,6 @@ async function mcpTool(name, a, env) {
     }
     const fresh = { results: picked.sort((x, y) => x.id - y.id) }; // hand them over in time order
     const held = await db.prepare("SELECT id, kind, claimed_by, claimed_at FROM items WHERE status = 'claimed' AND claimed_at >= ?1 ORDER BY id").bind(now - STALE).all();
-    const inc = await db.prepare("SELECT id, title, post_ref, track, created_at, updated_at FROM incidents WHERE status = 'open' ORDER BY id").all();
     // LATE CLEARINGS: incidents ended in the last ENDED_MATCH_MINUTES (default 60), so a clearing that reaches a run
     // after a timeout or another end (the radio batch came in after the run that closed it) can still be matched
     // by station, unit and radio ID (ENDINGS AND CLEARING). Before this the bot only saw open incidents and
@@ -3629,12 +3658,13 @@ async function mcpTool(name, a, env) {
     }
     const rows = fresh.results || [];
     const outcomes = urgentRun ? new Map() : await outcomeLines(db, env, now, [...(inc.results || []), ...(ended.results || [])]);
+    const custodyNote = (r) => (r.custody.length ? { custody_lines: r.custody } : {});
     const unsettled = (id) => (outcomes.has(id) ? { outcome_lines: outcomes.get(id) } : {});
     return {
       now: localTime(now),
       ...(urgentRun ? { run_as: "urgent" } : {}),
-      new_alerts: await sameNumberEarlier(db, env, now, rows.filter((r) => r.kind === "alert").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), text: r.body }, r.body)), "alert"),
-      new_context: await sameNumberEarlier(db, env, now, await nearbyAlerts(db, env, now, rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body }, r.body))), "context"),
+      new_alerts: await sameNumberEarlier(db, env, now, rows.filter((r) => r.kind === "alert").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), text: r.body, ...custodyNote(r) }, r.body)), "alert"),
+      new_context: await sameNumberEarlier(db, env, now, await nearbyAlerts(db, env, now, rows.filter((r) => r.kind === "context").map((r) => withHints({ id: r.id, saved: localTime(r.created_at), urgent: !!r.urgent, text: r.body, ...custodyNote(r) }, r.body))), "context"),
       ...(contextMode(env) === "always" && env.SEEN ? { radio_batched_through: await batchedThrough(env) } : {}),
       more_waiting: rows.length < pool.length,
       claimed_by_another_run: (held.results || []).map((r) => ({ id: r.id, kind: r.kind, run: r.claimed_by, since: localTime(r.claimed_at) })),
