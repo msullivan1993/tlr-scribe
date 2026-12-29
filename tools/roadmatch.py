@@ -17,6 +17,7 @@ Output: one block per road-like phrase not already in the county's road list, be
 Words right after a house number with no road word ("597 NAPA CONCRETE") are checked too: they are
 usually a garbled road name (Nauvoo-Pond Creek Road), and a D or T ending a word before a consonant is
 swallowed ("POND CREEK" said "PON CREEK").
+A listed name said with no road word ("3100 BLOCK OF LOUISA") that several roads share is printed with all of them.
 "same sound" after a STRONG verdict = only the spelling differs (SIOUX TERRACE -> Sue Terrace).
 Verdicts: STRONG = use it; POSSIBLE = use only if the department, area or other traffic agrees;
 nothing listed = no good match, treat the road as unknown.
@@ -236,15 +237,19 @@ def phrases(text):
     for i, w in enumerate(t):
         if not re.fullmatch(r"\d{2,5}", w) or (i and t[i - 1] in NOT_HOUSE):
             continue
+        # "THE 3100 BLOCK OF LOUISA": the name comes after "block of"
+        at = i + 1
+        if t[at:at + 2] == ["BLOCK", "OF"]:
+            at += 3 if t[at + 2:at + 3] == ["THE"] else 2
         run = []
-        for x in t[i + 1:i + 4]:
+        for x in t[at:at + 3]:
             if x.isdigit() or x in STOP or x in SUFFIX or x in CROSS_WORDS:
                 break
             run.append(x)
-        if run and (i + 1 + len(run) >= len(t) or t[i + 1 + len(run)] not in SUFFIX):
+        if run and (at + len(run) >= len(t) or t[at + len(run)] not in SUFFIX):
             # the whole run, and without its last word ("NAPA CONCRETE RECEIVED"); one anchor, longest first
             for n in ([len(run), len(run) - 1] if len(run) >= 3 else [len(run)]):
-                out.append((" ".join(run[:n]), None, i + 1, t, -1 - i))
+                out.append((" ".join(run[:n]), None, at, t, -1 - i))
     for i, w in enumerate(t):
         if w not in SUFFIX:
             continue
@@ -340,10 +345,19 @@ def match(slug, text, top=3):
     roads, routes, cross, route_of = load(slug)
     known = {core for _, core, _ in roads}
     text_u = text.upper()
+    bare = []
     named_routes = route_in(text_u, st_prefix, routes)
     seen = set()
     found = []
     for heard, suf, start, toks, anchor in phrases(text_u):
+        if heard in known and heard not in seen and suf is None:
+            # NO ROAD WORD SAID (2026-12-29, Catlettsburg: "3100 BLOCK OF LOUISA" was written Louisa Road; it is Louisa Street)
+            same = sorted({n for n, c, _ in roads if c == heard})
+            if len(same) > 1:
+                bare.append((f'heard "{heard}" (no road word said)', [
+                    f'  -> listed as {"; ".join(same)}: do not pick one. Ask map_address with the house number and the name as said; '
+                    'if that does not settle it, write the name without a road word']))
+                seen.add(heard)
         if heard in known or heard in seen:
             continue
         seen.add(heard)
@@ -403,7 +417,7 @@ def match(slug, text, top=3):
         if prev is None or longer_ok or shorter_ok or (abs(top_score - prev[0]) <= 0.02 and len(heard) > prev[2]):
             head = f'heard "{heard} {suf}"' if suf else f'heard "{heard}" (after a house number, no road word)'
             by_anchor[anchor] = (top_score, (head, lines), len(heard))
-    return [v[1] for _, v in sorted(by_anchor.items())]
+    return bare + [v[1] for _, v in sorted(by_anchor.items())]
 
 
 def main():

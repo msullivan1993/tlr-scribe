@@ -15,7 +15,7 @@ writeFileSync(join(dir, "local", "roads", "test-wv.txt"), [
   "# test roads", "## ROADS", "Sue Terrace", "Shaw Street", "Okera Road", "Main Street", "Sea Lane", "See Lane",
   "Nauvoo-Pond Creek Road", "Pine Creek Road", "Knapp Road", "Concord Drive", "Poplar Street",
   "Fernville-Tolby Road", "Hollins Creek", "Upper Hollins Creek", "Upper Pine Creek",
-  "Elsdon Fork Road", "Elsdon Avenue", "Lick Fork Road", "Tarver Creek Road", "Tarfer Creek Road",
+  "Elsdon Fork Road", "Elsdon Avenue", "Lick Fork Road", "Tarver Creek Road", "Tarfer Creek Road", "Louella Road", "Louella Street",
   "## ROUTE NUMBERS", "WV 2", "## INTERSECTIONS", "Okera Road & WV 2 = 38.1,-82.1",
   "Fernville-Tolby Road & Hollins Creek = 38.2,-82.2", "Hollins Creek & Upper Hollins Creek = 38.3,-82.3",
 ].join("\n") + "\n");
@@ -65,6 +65,12 @@ try {
   // 2026-12-27 Lincoln WV: "259 UPPER <listed creek>" offered only other creeks. It is the listed road's upper stretch.
   for (const t of ["HOUSE FIRE 259 UPPER FERNVILLE TOLBY REPEAT 259 UPPER FERNVILLE TOLBY FOR A HOUSE FIRE", "259 LOWER TARVER CREEK ROAD"])
     assert.match(run(t), /-> (Fernville-Tolby Road|Tarver Creek Road) .*STRONG  \(its upper or lower stretch/, t + "\n" + run(t));
+  // 2026-12-29 Catlettsburg: a name with no road word that two listed roads share is never one of them by guess.
+  r = run("SOMEWHERE BETWEEN THE 3100 BLOCK OF ELSDON FORK AND CHECK 3100 BLOCK OF LORETTA");
+  assert.doesNotMatch(r, /listed as/, r); // only one Elsdon Fork; Loretta is not listed
+  r = run("SOMEWHERE BETWEEN THE 3100 BLOCK OF LOUELLA AND 25TH STREET");
+  assert.match(r, /heard "LOUELLA" \(no road word said\)\n  -> listed as Louella Road; Louella Street: do not pick one/, r);
+  assert.doesNotMatch(run("THE 3100 BLOCK OF LOUELLA STREET"), /listed as/);
   console.log("roadmatch ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });

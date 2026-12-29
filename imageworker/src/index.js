@@ -208,6 +208,17 @@ function sameAddress(q, name) {
   // Words the radio splits and the map joins: "Little Rock Castle" is Little Rockcastle Road (2026-12-27, Martin KY).
   return name1(a).every((w) => b.includes(w)) || (name1(a).length > 0 && name1(a).join("") === name1(b).join(""));
 }
+// "28th Street and Louisa Street, Catlettsburg, KY" -> its two roads; null for anything else.
+function crossOf(q) {
+  const parts = String(q).split(",")[0].split(/\s+(?:and|&)\s+/i).map((s) => s.trim());
+  return parts.length === 2 && parts.every((s) => s && !/^\d+[A-Z]?\s/i.test(s)) ? parts : null;
+}
+// The match names both roads, in either order: every word of each name ("28TH ST & LOUISA ST").
+function sameCross(cross, name) {
+  const words = (t) => String(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/).map((w) => WORD_ABBR[w] || w).filter((w, i, all) => all.length === 1 || !STREET_KINDS.test(w)).sort().join(" ");
+  const f = crossOf(name);
+  return !!f && [[0, 1], [1, 0]].some(([i, j]) => words(cross[0]) === words(f[i]) && words(cross[1]) === words(f[j]));
+}
 const exactAddress = (q, name) => sameAddress(q, name) && sameAddress(name, q);
 function metersApart(a, b) {
   const r = Math.PI / 180, x = (b.lon - a.lon) * r * Math.cos(((a.lat + b.lat) / 2) * r), y = (b.lat - a.lat) * r;
@@ -234,13 +245,16 @@ async function locate(q, mode, l3, token) {
   const want = expectedCounty(l3);
   q = normQuery(q);
   const streetMode = ["pin", "block", "road", "mile"].includes(mode);
-  const address = (mode === "pin" || mode === "block") && /^\s*\d/.test(q);
-  const qTown = address ? withTown(q, l3) : null;
+  // TWO ROADS ("28th Street and Louisa Street", "US 23 and ..."): Census knows crossings, by street name; a Mapbox answer is
+  // only one of the two streets. "28th" is a street's name, not a house number (2026-12-29, Catlettsburg KY).
+  const cross = streetMode ? crossOf(q) : null;
+  const address = (mode === "pin" || mode === "block") && !cross && /^\s*\d/.test(q) && !/^\s*\d+(?:st|nd|rd|th)\b/i.test(q);
+  const qTown = address || cross ? withTown(q, l3) : null;
   const routes = streetMode ? routeVariants(q, want && want.st) : [];
-  const censusQs = address ? uniq([q, qTown, routes[0]]).slice(0, 3) : [];
+  const censusQs = address || cross ? uniq([q, qTown, routes[0]]).slice(0, 3) : [];
   // THE ADDRESS WITH NO TOWN (2026-12-27, Martin KY: "2722 LITTLE ROCK CASTLE ROAD", no town said, came back not found):
   // Census finds a house number and street with only the state, and its answers are kept to the incident's county.
-  const stateWide = address && want && want.st ? censusAll(`${q.split(",")[0]}, ${want.st}`) : [];
+  const stateWide = (address || cross) && want && want.st ? censusAll(`${q.split(",")[0]}, ${want.st}`) : [];
   const [area, wide, ...cs] = await Promise.all([areaOf(want, token), stateWide, ...censusQs.map(censusGeocode)]);
   const opts = area ? { bbox: area.bbox || undefined, proximity: [area.lon, area.lat] } : {};
   const candidates = [];
@@ -251,6 +265,10 @@ async function locate(q, mode, l3, token) {
   // Used only when nothing else is that address: the same house number and the whole street name, in this county.
   const exact = wide.map(judge).filter((c) => c.inCounty === true && exactAddress(q, c.name));
   const towns = address ? townsOf(q, l3) : [], censusGood = census.filter(good);
+  if (cross) {
+    const hit = [...censusGood, ...wide.map(judge).filter((c) => c.inCounty === true)].find((c) => sameCross(cross, c.name));
+    if (hit) return { pick: hit, candidates: census };
+  }
   const tries = [q, ...uniq([qTown, ...routes]).filter((v) => v !== q)];
   for (let i = 0; i < tries.length; i++) {
     const rs = (await geocodeAll(tries[i], GEO_TYPES[mode], token, opts).catch(() => [])).map(judge);

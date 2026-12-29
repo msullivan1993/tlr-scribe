@@ -85,7 +85,7 @@ await no(bare({ heard: "2722 LITTLE SAMPLE CASTLE ROAD" }), /location "2700 bloc
 heardOn("STRUCTURE FIRE 455 SAMPLE AVENUE MAPLETOWN");
 maps["455 SAMPLE AVENUE"] = { name: "455 SAMPLE RD, MAPLETOWN, KY, 41500", town: "Mapletown" };
 await saved(bare({ heard: "455 SAMPLE AVENUE" }), menv);
-await no(bare({ heard: "455 SAMPLE AVENUE, MAPLETOWN" }), /400 block of Sample Rd/);
+await no(bare({ heard: "455 SAMPLE AVENUE, MAPLETOWN" }), /400 block of Sample Road/);
 // A crash held for another reason that already has its location is not asked; sensitive never is.
 await saved({ text: post(CRASH, "US 119"), hold: "not_confirmed", image: { e: "🚗", l1: "CRASH", l3: "Pikeville, Pike Co, KY", mode: "town", q: "Pikeville, KY" } }, menv);
 await saved(bare({ hold: "sensitive", note: "" }), menv);
@@ -97,4 +97,18 @@ const up = await saved({ text: post(FIRE, "200 block of Upper Tester Creek", "Ma
 assert.deepEqual([imgOf(up.id).mode, imgOf(up.id).lat], ["block", "38.10000"]);
 const same = await saved({ text: post(FIRE, "US 119", "Mapletown, Pike County, KY"), hold: "not_confirmed", image: town }, menv);
 assert.equal(imgOf(same.id).mode, "town");
+// map_address: a name said with no road word gets the map's only with that house number (2026-12-29: "3100 BLOCK OF
+// LOUISA" was written Louisa Road; it is Louisa Street); a numbered street and two roads that meet are looked up.
+const look = async (address, town = "Mapletown") => { const r = await W.fetch(new Request("https://x/mcp", { method: "POST", headers: { Authorization: "Bearer s" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "map_address", arguments: { address, county: "Pike County, KY", town } } }) }), menv, {}); const j = await r.json(); return j.result.isError ? "ERR " + j.result.content[0].text : JSON.parse(j.result.content[0].text); };
+maps = { "3100 LORETTA": { name: "3100 Loretta St, Mapletown, KY", town: "Mapletown" }, "28TH STREET AND LORETTA": { name: "28TH ST & LORETTA ST, MAPLETOWN, KY, 41500", town: "MAPLETOWN" },
+  "28TH STREET AND US 23": { name: "28th Street, Mapletown, KY", town: "Mapletown" }, "28TH STREET, ": { name: "28th Street, Mapletown, KY", town: "Mapletown", exact: false } };
+for (const said of ["3100 LORETTA", "THE 3100 BLOCK OF LORETTA", "3100 LORETTA ROAD"]) assert.equal((await look(said)).location, "3100 block of Loretta Street", said);
+assert.deepEqual([(await look("28TH STREET")).location, (await look("28TH STREET")).mode], ["28th Street", "road"]);
+for (const said of ["28TH STREET AND LORETTA", "28TH STREET & LORETTA STREET", "THE MOUTH OF 28TH STREET AT LORETTA STREET"]) {
+  const x = await look(said);
+  assert.deepEqual([x.found, x.location, x.town, x.mode, x.lat], [true, "28th Street and Loretta Street", "Mapletown", "pin", "38.10000"], said + JSON.stringify(x));
+}
+const miss = await look("28TH STREET AND US 23"); // the map answers with one street only: not the crossing
+assert.equal(miss.found, false); assert.match(miss.next, /INTERSECTIONS/);
+assert.match(await look("GARBLED"), /^ERR .*address needs/);
 console.log("holds ok");
