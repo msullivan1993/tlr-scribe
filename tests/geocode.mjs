@@ -97,5 +97,14 @@ assert.equal(r.pick, null); assert.equal(r.area.mode, "county"); assert.equal(r.
   p = await at([["Scioto County", "address", { at: far }]], false);
   assert.equal(p.source, "Mapbox");
 }
+// TWO ROADS (2026-12-29): the Census crossing wins over Mapbox's single street; a crossing Census lacks is as before.
+{
+  const q = "28th Street and Louella Street, Coal Grove, OH";
+  mb = { [q]: [["Lawrence County", "street", { name: "28th Street" }]] }; cen = { [q]: "Lawrence County" };
+  let x = await locate(q, "pin", L3, "t");
+  assert.deepEqual([x.pick.source, x.pick.type], ["Census", "address"]);
+  cen = {}; x = await locate(q, "pin", L3, "t");
+  assert.equal(x.pick.source, "Mapbox");
+}
 fs.unlinkSync("geo_w.mjs");
 console.log("geocode ok");

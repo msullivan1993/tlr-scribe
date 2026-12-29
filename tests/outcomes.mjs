@@ -86,6 +86,21 @@ assert.equal((await open(d)).outcome_lines.length, 1);
 sq.prepare("INSERT INTO incidents (created_at, updated_at, title, track) VALUES (?, ?, 'Q303 northbound', '')").run(now - 3600000, now);
 assert.ok(!(await mcp("get_work", {})).open_incidents.find((x) => x.title === "Q303 northbound").outcome_lines);
 
+// Kind "location" (2026-12-29, Catlettsburg): a road call whose title has only a range lists a unit's cross road, heard on
+// the record's channel soon after the page. Not from another channel, not late, not once the title is exact, not for a house.
+{
+  const place = (loc) => `${loc} · Catlettsburg, Boyd County, KY`;
+  const track = "Units: \nChannels: CFD Fire F11 (21019/1926)";
+  const mouth = "I AM GOING TO BE LAYING HERE AT THE MOUTH OF 28TH STREET WE HAVE A CAR PULLING OFF COPY I AM BEING 28TH STREET";
+  const a = addIncident("🚗🔥 Vehicle Fire", place("US 23 between the 3100 block of Louisa and 25th Street"), track, 80);
+  const b = addIncident("🚗🔥 Vehicle Fire", place("US 23 near 28th Street"), track, 80);
+  const c = addIncident("🔥 Structure Fire", place("3100 block of Sample Street"), track, 80);
+  batch("Boyd KY", [[79, "CFD Fire F11", mouth], [78, "CFD Fire F11", "GO AHEAD I WILL BE ON SCENE WITH THEM"], [77, "BCSO", "OUT WITH ONE AT 30TH STREET"], [40, "CFD Fire F11", "WE ARE AT 36TH STREET"]]);
+  const loc = async (id) => ((await open(id)).outcome_lines || []).filter((x) => x.kind === "location").map((x) => x.text);
+  assert.deepEqual(await loc(a), [mouth]);
+  assert.deepEqual([await loc(b), await loc(c)], [[], []]);
+}
+
 // Until every listed line is settled the post can't time out and the record can't end.
 const id = ids[5]; // Waverly
 const text = `${sq.prepare("SELECT title FROM incidents WHERE id = ?").get(id).title}\n\nPike County EMS is responding to a single-vehicle crash on West Emmitt Avenue.`;

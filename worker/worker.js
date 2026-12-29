@@ -129,7 +129,9 @@
  *                       skipped is read with the garbled one being drafted. Default on.
  *   OUTCOME_LINES       "off" to stop get_work adding outcome_lines to incidents: lines heard in the incident's county
  *                       since its dispatch that sound like how it ended (no injuries, a refusal, a road reopened, units
- *                       clear). Until the bot settles them (outcomes_checked) the incident can't time out or end.
+ *                       clear), and for an incident on a road whose title gives only a range, a block or a road, a unit's
+ *                       line naming a cross road ("AT THE MOUTH OF 28TH STREET").
+ *                       Until the bot settles them (outcomes_checked) the incident can't time out or end.
  *                       Default on; only for incidents whose title names a county.
  *   CONTEXT_WINDOW_MINUTES (60), CONTEXT_MIN_WORDS (6), CONTEXT_MAX_LINES (60),
  *   CONTEXT_EVERY_MINUTES (5), CONTEXT_FIRE_EVERY_MINUTES (30)  Batching and wake timing.
@@ -3503,6 +3505,14 @@ const OUTCOME_PATIENT = /\bPATIENTS?\b|\bTRANSPORT\w*\b|\bPAIN\b|\b(?:FE)?MALE\b
 const OUTCOME_TIED = [["transported", /\bTRANSPORT(?:ING|ED)?\b|\b(?:WITH|HAVE) (?:ONE|TWO|THREE|1|2|3) (?:\w+ )?(?:PATIENTS?|(?:FE)?MALES?)\b/], ["clear", /\bCLEAR(?:ING)?\b|\bRETURNING\b|\bBACK IN (?:SERVICE|QUARTERS)\b|\bAVAILABLE\b/]];
 // Kentucky's public 10-codes: 10-45 non-injury crash, signal 8 disregard. Other areas say it in words.
 const OUTCOME_CODES = { KY: [["injuries", /\b10 ?45\b|\b(?:ITS|BE|IS|THIS|THAT|THE|A) (?:A )?45\b/], ["cancelled", /\bSIGNAL (?:8|EIGHT)\b/]] };
+// WHERE IT REALLY IS (2026-12-29, Catlettsburg KY vehicle fire paged "between the 3100 block of Louisa and 25th Street":
+// a minute later a unit was "AT THE MOUTH OF 28TH STREET", the run called the line garbled, and no later run went back
+// to it). For a call on a road whose title gives no exact spot yet, a line on its own channels (or by its own unit)
+// within OUTCOME_PLACE_MIN minutes of the page that puts someone at a named road is listed as kind "location".
+const OUTCOME_ON_ROAD = /crash|collision|struck|(?:vehicle|car|truck|brush|grass|outdoor|woods) fire|road|tree|wires?|power line/i;
+const OUTCOME_EXACT = /\b(?:near|at|and|MM|mile marker|exit|in front of|ramp)\b|&/i;
+const OUTCOME_PLACE = /\b(?:MOUTH OF|(?:INTERSECTION|CORNER) (?:OF|AT|WITH)|(?:JUST|RIGHT) (?:AT|PAST|BEFORE|BY|OFF|ABOVE|BELOW|UP FROM|DOWN FROM)|NEAR|IN FRONT OF|ACROSS FROM|BETWEEN|AT)\s+(?:THE\s+)?(?:(?!STATE\b|COUNTY\b|THE\b|SCENE\b|SIDE\b)[A-Z0-9']+\s+){1,3}?(?:STREET|ROAD|AVENUE|LANE|DRIVE|HOLLOW|HOLLER|BRANCH|CREEK|FORK|HILL|PIKE|BOULEVARD|HIGHWAY|BRIDGE)\b/;
+const OUTCOME_PLACE_MIN = 30;
 const OUTCOME_MAX = 10, OUTCOME_HOURS = 6;
 function outcomeOn(env) { return String(env.OUTCOME_LINES || "").toLowerCase() !== "off"; }
 // What an incident's record says about where to listen: its county, its dispatch time, its units and channels.
@@ -3516,15 +3526,21 @@ function outcomeScope(inc) {
   const field = (k) => (String(inc.track || "").match(new RegExp(`^${k}:\\s*(.*)$`, "im")) || [])[1] || "";
   const numbers = new Set([...`${field("Units")} ${field("Stations")}`.matchAll(/\b(\d{2,4})\b/g)].map((m) => m[1]));
   const radios = new Set([...field("Radios").matchAll(/\b(\d{3,})\b/g)].map((m) => m[1]));
-  return { prefix: `${c[1]} ${c[2]} `.toUpperCase(), state: c[2], from: heard != null && Math.abs(made - heard) < 720 ? heard : made - 15,
+  const parts = title.split(" · ");
+  const loc = parts.slice(1, Math.max(1, parts.findIndex((p) => / County, [A-Z]{2}\b/.test(p)))).join(" · ");
+  const vague = OUTCOME_ON_ROAD.test(parts[0]) && !/structure|house/i.test(parts[0]) && (/\bbetween\b/i.test(loc) || !OUTCOME_EXACT.test(loc));
+  return { vague, prefix: `${c[1]} ${c[2]} `.toUpperCase(), state: c[2], from: heard != null && Math.abs(made - heard) < 720 ? heard : made - 15,
     crash: /crash|collision|struck/i.test(title.split("·")[0]), numbers, radios, channels: field("Channels").toUpperCase() };
+}
+function onRecordChannel(scope, x) {
+  const tg = (x.label.split(" / ")[1] || "").split(" — ")[0].trim();
+  return tg.length >= 4 && scope.channels.includes(tg);
 }
 // Whether a channel (its label in capitals) is one to listen to for that incident.
 function outcomeInCounty(scope, label) {
   if (label.startsWith(scope.prefix)) return true;
   if (/^[^/]+ [A-Z]{2} PUBLIC SAFETY\b/.test(label)) return false; // another county's own system
-  const tg = (label.split(" / ")[1] || "").split(" — ")[0].trim(); // a shared channel (state police) the record lists
-  return tg.length >= 4 && scope.channels.includes(tg);
+  return onRecordChannel(scope, { label }); // a shared channel (state police) the record lists
 }
 function outcomeKind(scope, x) {
   const t = x.up;
@@ -3537,6 +3553,7 @@ function outcomeKind(scope, x) {
   if (scope.crash && OUTCOME_SIZE_UP.test(t)) return { kind: "size_up", tied };
   if (scope.crash && OUTCOME_CRASH.test(t) && OUTCOME_PATIENT.test(t)) return { kind: "patients", tied };
   if (tied) for (const [kind, re] of OUTCOME_TIED) if (re.test(t)) return { kind, tied };
+  if (scope.vague && x.min - scope.from <= OUTCOME_PLACE_MIN && (tied || onRecordChannel(scope, x)) && OUTCOME_PLACE.test(t)) return { kind: "location", tied };
   return null;
 }
 // The unsettled outcome lines of each incident: Map id -> [{key, when, channel, text, kind, same_unit?, status}].
@@ -5649,17 +5666,18 @@ const ADDR_KIND = /^(road|street|avenue|drive|lane|court|circle|boulevard|place|
 const ADDR_ROADWORD = /\b(road|rd|street|avenue|ave|drive|lane|court|circle|boulevard|place|terrace|trail|parkway|way|pike|highway|hwy|creek|branch|fork|hollow|holler|ridge|run|loop|hill)$/i;
 const ADDR_STOP = /^(for|on|in|at|off|near|across|and|to|with|from|by|respond|responding|responds|reference|residential|structure|house|vehicle|brush|possible|cross|between|just|caller|advised|is|its|there|time|station|repeat|repeating|going|be|will|second|tone|area|apartment|apt|unit|lot|trailer|garbled|not|unverified|unlisted|said|heard|is)$/i;
 const ADDR_ROUTE = /^(us|ky|wv|sr|cr|tr|route|rt|highway|hwy|road)$/i;
+const ADDR_ORDINAL = /^\d+(?:st|nd|rd|th)$/i; // "28TH STREET": a street's name, not a house number
 const addrWords = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim().split(/\s+/).filter(Boolean).map((w) => ADDR_ABBR[w] || w);
 function heardAddresses(heard) {
   const out = [];
   for (const part of String(heard || "").split(/[\n;|]+/)) {
-    const [first, ...rest] = part.replace(/["“”]/g, "").split(",");
+    const [first, ...rest] = part.replace(/["“”]/g, "").replace(/\bblock of\s+(?:the\s+)?/i, "").split(",");
     const m = /(?:^|\s)(\d{1,5})\s+([A-Za-z].*)$/.exec(first);
     const words = (m ? m[2] : first).trim().split(/\s+/);
     const keep = [];
     for (const w of words) {
       if (ADDR_STOP.test(w) || keep.length >= 6) break;
-      if (/^\d/.test(w) && !(keep.length && ADDR_ROUTE.test(keep[keep.length - 1]))) break;
+      if (/^\d/.test(w) && !ADDR_ORDINAL.test(w) && !(keep.length && ADDR_ROUTE.test(keep[keep.length - 1]))) break;
       keep.push(w);
     }
     const street = keep.join(" ").replace(/[^A-Za-z0-9' -]/g, "").trim();
@@ -5679,23 +5697,56 @@ function sameStreet(said, found) {
   if (core(a) !== core(b) && (!joined(a) || joined(a) !== joined(b))) return null;
   const kinds = (l) => l.filter((w) => ADDR_KIND.test(w));
   const ka = kinds(a), kb = kinds(b);
-  return { kind: ka.every((w) => kb.includes(w)) || !kb.length, split: core(a) !== core(b) };
+  // added: the radio said no road word ("3100 LOUISA") and the map has one (Louisa Street). Not for route numbers.
+  const way = (l) => l.some((w) => ADDR_KIND.test(w) && !/^(north|south|east|west)$/.test(w));
+  return { kind: ka.every((w) => kb.includes(w)) || !kb.length, split: core(a) !== core(b), added: !way(a) && way(b) && !a.some((w) => /^\d+$/.test(w)) };
 }
-async function mapAddress(env, a, county, town) {
-  const m = /^\s*(.+?)\s+(?:County|Co)\.?\s*,\s*([A-Za-z]{2})\s*$/.exec(String(county || ""));
-  if (!m) throw new Error('county is required, like "Lincoln County, WV"');
+const addrTitle = (t) => t.toLowerCase().replace(/(^|[\s-])([a-z])/g, (x, s, c) => s + c.toUpperCase()).replace(/\b(Us|Ky|Wv|Sr|Cr|Tr)\b/g, (x) => x.toUpperCase());
+const fullRoadWord = (t) => t.replace(/\b(rd|st|ave|dr|ln|ct|cir|blvd|pl|trl|ter|hwy)\.?$/i, (w) => ADDR_ABBR[w.toLowerCase().replace(".", "")] || w);
+// TWO ROADS (2026-12-29, Catlettsburg KY vehicle fire: a unit was at "THE MOUTH OF 28TH STREET", and map_address refused
+// "28TH STREET AND US 23" as no address): "A and B" -> [A, B], or null when it is not two roads.
+function heardCross(heard) {
+  const parts = String(heard || "").replace(/["“”]/g, "").split(",")[0].split(/\s+(?:and|at|near)\s+|\s*[&@]\s*/i)
+    .map((p) => p.replace(/[^A-Za-z0-9' \/-]/g, "").trim().replace(/^(?:(?:the|at|on|near|mouth|intersection|corner|of)\s+)+/i, ""));
+  if (parts.length !== 2 || parts.some((p) => !p || /^\d+\s+[A-Za-z]/.test(p) || p.split(/\s+/).length > 6)) return null;
+  const road = (p) => ADDR_ROADWORD.test(p) || /^(?:us|ky|wv|sr|cr|tr|i|state route|route|highway)[ -]?\d/i.test(p);
+  return parts.some(road) ? parts : null;
+}
+async function mapLocate(env, q, l3, mode) {
   if (!env.IMAGE_BASE || !env.IMAGE_KEY) throw new Error("map lookups are not set up on this Worker");
-  const near = a.town || town || "", said = `${a.num ? a.num + " " : ""}${a.street}`;
   const u = new URL(String(env.IMAGE_BASE));
   u.pathname = u.pathname.replace(/[^/]*$/, "locate");
   u.search = "";
-  u.searchParams.set("q", near ? `${said}, ${near}, ${m[2].toUpperCase()}` : said);
-  u.searchParams.set("l3", `${near ? near + ", " : ""}${m[1]} Co, ${m[2].toUpperCase()}`);
-  u.searchParams.set("mode", a.num ? "block" : "road");
+  u.searchParams.set("q", q);
+  u.searchParams.set("l3", l3);
+  u.searchParams.set("mode", mode);
   u.searchParams.set("sig", await imageSig(env.IMAGE_KEY, u.searchParams));
   const r = await imageFetch(env, u, 25000);
   const d = r.ok ? safeParse(await r.text()) : null;
   if (!d || typeof d.found !== "boolean") throw new Error(`map check unavailable (${r.status})`);
+  return d;
+}
+async function mapCross(env, roads, county, town) {
+  const m = /^\s*(.+?)\s+(?:County|Co)\.?\s*,\s*([A-Za-z]{2})\s*$/.exec(String(county || ""));
+  if (!m) throw new Error('county is required, like "Lincoln County, WV"');
+  const st = m[2].toUpperCase(), said = roads.join(" and ");
+  const d = await mapLocate(env, `${said}, ${town ? town + ", " : ""}${st}`, `${town ? town + ", " : ""}${m[1]} Co, ${st}`, "pin");
+  const none = { said, found: false, next: `The map service has no such crossing (it rarely knows a route by its number). Look in the road file before leaving it out: grep the INTERSECTIONS lines naming both roads ("28th Street & US 23 = lat,lon"). A pair listed more than once is in more than one town: take the point in or beside the paged department's town.` };
+  const found = String(d.name || "").split(",")[0].split(/\s+(?:&|and)\s+/i);
+  if (!d.found || !d.checked || found.length !== 2) return none;
+  for (const pair of [found, [found[1], found[0]]]) {
+    const same = roads.map((r, i) => sameStreet(r, pair[i]));
+    if (!same.every((s) => s && s.kind)) continue;
+    return { said, found: true, crossing: true, map_name: d.name, town: d.town ? addrTitle(d.town) : undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: "pin",
+      location: roads.map((r, i) => addrTitle(same[i].added || same[i].split ? fullRoadWord(pair[i]) : r)).join(" and ") };
+  }
+  return none;
+}
+async function mapAddress(env, a, county, town) {
+  const m = /^\s*(.+?)\s+(?:County|Co)\.?\s*,\s*([A-Za-z]{2})\s*$/.exec(String(county || ""));
+  if (!m) throw new Error('county is required, like "Lincoln County, WV"');
+  const near = a.town || town || "", said = `${a.num ? a.num + " " : ""}${a.street}`;
+  const d = await mapLocate(env, near ? `${said}, ${near}, ${m[2].toUpperCase()}` : said, `${near ? near + ", " : ""}${m[1]} Co, ${m[2].toUpperCase()}`, a.num ? "block" : "road");
   const none = { said, found: false };
   if (!d.found || !d.checked) return none;
   const same = sameStreet(a.street, d.name);
@@ -5705,16 +5756,14 @@ async function mapAddress(env, a, county, town) {
   if (!same.kind && !sameTown) return { ...none, nearest: d.name };
   const numbered = !!(a.num && d.exact && !d.street_only && String(d.name).trim().startsWith(a.num + " "));
   const mapStreet = String(d.name).split(",")[0].replace(/^\d+\s+/, "");
-  // The map's spelling of a name the radio split, with the road word that was said.
-  const respelled = same.split ? mapStreet.replace(/\b(rd|st|ave|dr|ln|ct|cir|blvd|pl|trl|ter|hwy)\.?$/i, (w) => ADDR_ABBR[w.toLowerCase().replace(".", "")] || w) : "";
-  const n = Number(a.num), street = same.kind ? a.street : String(d.name).split(",")[0].replace(/^\d+\s+/, "");
-  const titled = (t) => t.toLowerCase().replace(/(^|[\s-])([a-z])/g, (x, s, c) => s + c.toUpperCase());
-  const title = titled(respelled ? respelled : street).replace(/\b(Us|Ky|Wv|Sr|Cr|Tr)\b/g, (x) => x.toUpperCase());
-  return { said, found: true, exact_number: numbered, map_name: d.name, town: /[a-z]/.test(d.town || "") ? d.town : titled(d.town || "") || undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: numbered ? "block" : "road",
+  // The map's own name when the radio split it, said another road word, or said none and the map has that house number
+  // ("3100 LOUISA" = Louisa Street, never a guessed "Louisa Road"); otherwise the words as said.
+  const n = Number(a.num), title = addrTitle(same.split || !same.kind || (same.added && numbered) ? fullRoadWord(mapStreet) : a.street);
+  return { said, found: true, exact_number: numbered, map_name: d.name, town: /[a-z]/.test(d.town || "") ? d.town : addrTitle(d.town || "") || undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: numbered ? "block" : "road",
     location: numbered ? `${n < 100 ? "0-100" : Math.floor(n / 100) * 100} block of ${title}` : title, ...(!sameTown && Array.isArray(d.also) && d.also.length ? { also: d.also } : {}) };
 }
 async function saidOnRadio(db, a, now) {
-  const flat = (t) => ` ${String(t).toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim()} `;
+  const flat = (t) => ` ${String(t).toUpperCase().replace(/[^A-Z0-9]+/g, " ").replace(/\bBLOCK OF (?:THE )?/g, "").trim()} `;
   const want = ` ${flat(`${a.num} ${a.street}`).trim()} `;
   const word = a.num || a.street.split(/\s+/).sort((x, y) => y.length - x.length)[0];
   const rows = (await db.prepare("SELECT body FROM items WHERE created_at > ?1 AND body LIKE ?2 ORDER BY id DESC LIMIT 300").bind(now - 3 * 3600000, `%${word}%`).all()).results || [];
@@ -6342,7 +6391,7 @@ const POST_TOOLS = [
   },
   {
     name: "map_address",
-    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. found false = not on the map; nearest is only what the map offered instead.",
+    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\", or two roads that meet, \"28TH STREET AND LOUISA STREET\"; no road word added that nobody said: \"3100 LOUISA\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. found false = not on the map; nearest is only what the map offered instead.",
     inputSchema: { type: "object", required: ["address", "county"], properties: { address: { type: "string" }, county: { type: "string" }, town: { type: "string" } } },
   },
   {
@@ -6372,8 +6421,10 @@ const POST_TOOLS = [
 async function postTool(name, a, env) {
   if (name === "post_stats") return a.probe ? await insightsProbe(env) : await postStats(env, a);
   if (name === "map_address") {
+    const cross = heardCross(a.address);
+    if (cross) return await mapCross(env, cross, a.county, String(a.town || "").trim());
     const list = heardAddresses(a.address);
-    if (!list.length) throw new Error('address needs a house number and road, or a road ("259 UPPER BIG CREEK", "LOWER FALLS ROAD")');
+    if (!list.length) throw new Error('address needs a house number and road, a road, or two roads that meet ("259 UPPER BIG CREEK", "LOWER FALLS ROAD", "28TH STREET AND LOUISA STREET")');
     return await mapAddress(env, list[0], a.county, String(a.town || "").trim());
   }
   const db = await postsDb(env);
