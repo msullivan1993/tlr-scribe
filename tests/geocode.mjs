@@ -3,9 +3,9 @@
 import assert from "assert";
 import fs from "fs";
 let src = fs.readFileSync("../imageworker/src/index.js", "utf8");
-src = src.replace(/^import .*$/mg, "").replace(/^const FONTS.*$/m, "").replace(/^const LOGO_B64.*$/m, "").replace("export default {", "const W = {") + "\nexport { expectedCounty, locate, normQuery, routeVariants, streetOnly };";
+src = src.replace(/^import .*$/mg, "").replace(/^const FONTS.*$/m, "").replace(/^const LOGO_B64.*$/m, "").replace("export default {", "const W = {") + "\nexport { expectedCounty, locate, normQuery, routeVariants, streetOnly, neighborAddress, W };";
 fs.writeFileSync("geo_w.mjs", src);
-const { expectedCounty, locate, normQuery, routeVariants, streetOnly } = await import("./geo_w.mjs");
+const { expectedCounty, locate, normQuery, routeVariants, streetOnly, neighborAddress, W: IW } = await import("./geo_w.mjs");
 
 // Fake Mapbox: the county lookup answers with Lawrence County OH; place searches answer from `mb`
 // (q -> [county, type]); the Census answers from `cen` (q -> county).
@@ -105,6 +105,38 @@ assert.equal(r.pick, null); assert.equal(r.area.mode, "county"); assert.equal(r.
   assert.deepEqual([x.pick.source, x.pick.type], ["Census", "address"]);
   cen = {}; x = await locate(q, "pin", L3, "t");
   assert.equal(x.pick.source, "Mapbox");
+}
+// THE COUNTY NEXT DOOR (2026-12-30): a house number the county lacks, found with the same number, street and town in one
+// bordering county of the same state. Made-up address; county boxes: Lawrence and Gallia touch, Ross does not.
+{
+  const boxes = { Lawrence: [-82.9, 38.4, -82.4, 38.8], Gallia: [-82.5, 38.6, -82.1, 39.0], Ross: [-83.4, 39.2, -82.7, 39.6] };
+  let county = "Gallia County", town = "COAL GROVE", street = "SAMPLE VALLEY DR", more = [];
+  globalThis.fetch = async (u) => {
+    u = new URL(String(u));
+    if (u.hostname === "api.mapbox.com") {
+      const q = u.searchParams.get("q"), n = q.split(" County")[0];
+      if (u.searchParams.get("types") === "district") return Response.json({ features: boxes[n] ? [feat(null, "district", `${n} County`, { bbox: boxes[n] })] : [] });
+      return Response.json({ features: [] });
+    }
+    const st = / WV$/.test(u.searchParams.get("address")) ? "WV" : "OH";
+    return Response.json({ result: { addressMatches: [county, ...more].map((c) => ({ coordinates: { x: -82.45, y: 38.7 }, matchedAddress: `1540 ${street}, ${town}, ${st}, 45600`, geographies: { Counties: [{ NAME: c }] }, addressComponents: { state: st, city: town } })) } });
+  };
+  const q = "1540 SAMPLE VALLEY DRIVE, Coal Grove, OH", near = (x = q, l3 = L3, mode = "block") => neighborAddress(x, mode, l3, "t");
+  const n = await near();
+  assert.deepEqual([n.county, n.lat, n.lon, n.town], ["Gallia County, OH", 38.7, -82.45, "COAL GROVE"]);
+  assert.equal((await locate(q, "block", L3, "t")).pick, null); // the county search itself is as strict as before
+  const ask = async (x) => (await IW.fetch(new Request(`https://i/locate?key=k&mode=block&q=${encodeURIComponent(x)}&l3=${encodeURIComponent(L3)}`), { IMAGE_KEY: "k", MAPBOX_TOKEN: "t" }, {})).json();
+  const j = await ask(q);
+  assert.deepEqual([j.found, j.neighbor.county], [false, "Gallia County, OH"]);
+  // Not used: no town, a street alone, another number, another town or street, two counties, one that does not border.
+  assert.equal(await near("1540 SAMPLE VALLEY DRIVE", "Lawrence Co, OH"), null);
+  assert.equal(await near("SAMPLE VALLEY DRIVE, Coal Grove, OH", L3, "road"), null);
+  assert.equal(await near("1541 SAMPLE VALLEY DRIVE, Coal Grove, OH"), null);
+  town = "IRONTON"; assert.equal(await near(), null); town = "COAL GROVE";
+  street = "SAMPLE HILL DR"; assert.equal(await near(), null); street = "SAMPLE VALLEY DR";
+  more = ["Ross County"]; assert.equal(await near(), null); more = [];
+  county = "Ross County"; assert.equal(await near(), null);
+  county = "Lawrence County"; assert.equal(await near(), null); assert.equal((await ask(q)).neighbor, undefined);
 }
 fs.unlinkSync("geo_w.mjs");
 console.log("geocode ok");

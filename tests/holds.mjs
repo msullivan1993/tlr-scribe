@@ -111,4 +111,17 @@ for (const said of ["28TH STREET AND LORETTA", "28TH STREET & LORETTA STREET", "
 const miss = await look("28TH STREET AND US 23"); // the map answers with one street only: not the crossing
 assert.equal(miss.found, false); assert.match(miss.next, /INTERSECTIONS/);
 assert.match(await look("GARBLED"), /^ERR .*address needs/);
+// THE COUNTY NEXT DOOR (2026-12-30): the answer names the other county; a hold is refused with it; a header that prints
+// the paged department's county never takes the other county's point by itself; without a neighbor nothing changes.
+heardOn("ENGINE 1 1540 SAMPLE VALLEY DRIVE FOR A STRUCTURE FIRE");
+const next = { found: false, neighbor: { county: "Floyd County, KY", lat: 37.6, lon: -82.6, name: "1540 SAMPLE VALLEY DR, MAPLETOWN, KY, 41500", town: "MAPLETOWN" } };
+maps["1540 SAMPLE VALLEY DRIVE"] = next;
+const over = await look("1540 SAMPLE VALLEY DRIVE");
+assert.deepEqual([over.found, over.other_county, over.location, over.town, over.lat, over.mode], [true, "Floyd County, KY", "1500 block of Sample Valley Drive", "Mapletown", "37.60000", "block"]);
+await no(bare({ heard: "1540 SAMPLE VALLEY DRIVE, MAPLETOWN" }), /county Floyd County, KY \(the address is over the county line/);
+maps["1500 SAMPLE VALLEY DRIVE"] = next;
+const kept = await saved({ text: post(FIRE, "1500 block of Sample Valley Drive", "Mapletown, Pike County, KY"), hold: "not_confirmed", image: town }, menv);
+assert.equal(imgOf(kept.id).mode, "town");
+maps["1540 SAMPLE VALLEY DRIVE"] = { found: false };
+assert.equal((await look("1540 SAMPLE VALLEY DRIVE")).found, false);
 console.log("holds ok");

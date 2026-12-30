@@ -4289,6 +4289,7 @@ async function locateMap(env, img) {
       const town = d.town && d.county ? `; town on the map: ${d.town} (use it when the post's place has no town: "${d.town}, ${d.county.replace(/, ([A-Z]{2})$/, ", $1")}")` : "";
       return { img: out, note: `map: ${d.name || "found"} [${d.source || "map"}]${d.county ? ", in " + d.county : ""}${how}${town}${noCounty}` };
     }
+    if (d.neighbor && d.neighbor.county) return { img, note: `map NOT FOUND in ${d.county}, but "${d.neighbor.name}" is in ${d.neighbor.county}, next door. If that is the address the radio gave, fix the post with post_update: ${d.neighbor.county} in the header's place and on line 3, with lat ${(+d.neighbor.lat).toFixed(5)} and lon ${(+d.neighbor.lon).toFixed(5)}.` };
     if (d.area_only) return { img, note: `map NOT FOUND: "${img.q}" has no match in ${d.county || "the county"}; the image shows ${d.name || "the area"} without a marker. ${fix}` };
     return { img, note: `map NOT FOUND: "${img.q}" was not found and the image cannot be drawn.${noCounty} ${fix}` };
   } catch (e) {
@@ -5742,18 +5743,28 @@ async function mapCross(env, roads, county, town) {
   }
   return none;
 }
+// THE COUNTY NEXT DOOR (2026-12-30, Huntington FD paged to a hospital over the line in Wayne County WV): the county asked
+// for lacks the address, and the image Worker found that exact number, street and town in one bordering county.
+function neighborAnswer(a, said, near, x) {
+  const same = x && x.county && a.num && near ? sameStreet(a.street, x.name) : null;
+  if (!same || !same.kind) return null;
+  const n = Number(a.num), street = String(x.name).split(",")[0].replace(/^\d+\s+/, "");
+  return { said, found: true, exact_number: true, other_county: x.county, map_name: x.name, town: addrTitle(x.town || near), lat: (+x.lat).toFixed(5), lon: (+x.lon).toFixed(5), mode: "block",
+    location: `${n < 100 ? "0-100" : Math.floor(n / 100) * 100} block of ${addrTitle(same.split || same.added ? fullRoadWord(street) : a.street)}`,
+    next: `The address is over the county line: write ${x.county} in the header's place and on image line 3, not the paged department's county.` };
+}
 async function mapAddress(env, a, county, town) {
   const m = /^\s*(.+?)\s+(?:County|Co)\.?\s*,\s*([A-Za-z]{2})\s*$/.exec(String(county || ""));
   if (!m) throw new Error('county is required, like "Lincoln County, WV"');
   const near = a.town || town || "", said = `${a.num ? a.num + " " : ""}${a.street}`;
   const d = await mapLocate(env, near ? `${said}, ${near}, ${m[2].toUpperCase()}` : said, `${near ? near + ", " : ""}${m[1]} Co, ${m[2].toUpperCase()}`, a.num ? "block" : "road");
-  const none = { said, found: false };
+  const none = neighborAnswer(a, said, near, d.neighbor) || { said, found: false };
   if (!d.found || !d.checked) return none;
   const same = sameStreet(a.street, d.name);
-  if (!same) return { ...none, nearest: d.name };
+  if (!same) return none.found ? none : { ...none, nearest: d.name };
   const sameTown = !!near && String(d.town || "").toLowerCase() === near.toLowerCase();
   // Another road word counts only in the town dispatch or the paged department gave.
-  if (!same.kind && !sameTown) return { ...none, nearest: d.name };
+  if (!same.kind && !sameTown) return none.found ? none : { ...none, nearest: d.name };
   const numbered = !!(a.num && d.exact && !d.street_only && String(d.name).trim().startsWith(a.num + " "));
   const mapStreet = String(d.name).split(",")[0].replace(/^\d+\s+/, "");
   // The map's own name when the radio split it, said another road word, or said none and the map has that house number
@@ -5783,7 +5794,7 @@ async function pointFromHeader(env, img, text) {
   const town = / Township$/.test(place[1] || "") ? "" : place[1] || "";
   try {
     const f = await mapAddress(env, { num: m[1] || "", street: m[2], town }, place[2]);
-    if (!f.found || f.also || (!f.exact_number && String(f.town || "").toLowerCase() !== town.toLowerCase())) return img;
+    if (!f.found || f.other_county || f.also || (!f.exact_number && String(f.town || "").toLowerCase() !== town.toLowerCase())) return img;
     const out = { ...img, mode: f.exact_number ? d.mode : "road", q: d.q, lat: f.lat, lon: f.lon };
     delete out.z;
     return out;
@@ -5809,7 +5820,7 @@ async function mapBeforeHold(env, db, text, hold, note, heard, now, asked) {
     try { f = await mapAddress(env, a, place[2], place[1]); } catch (e) { console.warn("map before hold", String(e)); continue; }
     if (!f.found) continue;
     if (loc.toLowerCase().includes(f.location.toLowerCase())) continue; // already written
-    const point = `location "${f.location}"${f.town ? `, town ${f.town} (unless the radio named another)` : ""}, image mode "${f.mode}" with lat ${f.lat} and lon ${f.lon}`;
+    const point = `location "${f.location}"${f.town ? `, town ${f.town} (unless the radio named another)` : ""}${f.other_county ? `, county ${f.other_county} (the address is over the county line: use it in the header and on image line 3)` : ""}, image mode "${f.mode}" with lat ${f.lat} and lon ${f.lon}`;
     if (f.also) return `Nothing was saved. The map has "${f.said}" in more than one place in ${place[2]}: ${f.map_name}; ${f.also.join("; ")}. Use the one in or beside the paged department's area (for the first: ${point}) and send it again, with auto_post_minutes if the incident meets AUTO-POST. Only if nothing tells them apart, send it with hold "location" and the note "address in two places".`;
     return `Nothing was saved. The map has the address the radio gave, so the location is verified (ROAD CHECK 3): "${f.said}" = ${f.map_name}. Write ${point}. If the incident meets AUTO-POST, send it again with auto_post_minutes; if something other than the location holds it, send it with this location and that hold. Only when that point is clearly outside the paged department's area, use hold "location" with the note "map point outside the area".`;
   }
@@ -6391,7 +6402,7 @@ const POST_TOOLS = [
   },
   {
     name: "map_address",
-    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\", or two roads that meet, \"28TH STREET AND LOUISA STREET\"; no road word added that nobody said: \"3100 LOUISA\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. found false = not on the map; nearest is only what the map offered instead.",
+    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\", or two roads that meet, \"28TH STREET AND LOUISA STREET\"; no road word added that nobody said: \"3100 LOUISA\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. other_county = that county has no such address, but the bordering county named there has the exact number, street and town (a city department working over the line): write that county in the header and on image line 3. Give the town, or the next county is not tried. found false = not on the map; nearest is only what the map offered instead.",
     inputSchema: { type: "object", required: ["address", "county"], properties: { address: { type: "string" }, county: { type: "string" }, town: { type: "string" } } },
   },
   {

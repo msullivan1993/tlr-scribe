@@ -47,6 +47,11 @@ answer = { found: false, area_only: true, lat: 38.5, lon: -82.6, name: "Coal Gro
 const c3 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
 assert.match(c3.image, /^map NOT FOUND/); assert.match(c3.image, /ROAD POINTS/); assert.equal(img(c3.id).lat, undefined);
 
+// ... unless the address is in the next county: the scribe is told which one, and the image is left for it to fix.
+answer = { ...answer, neighbor: { county: "Gallia County, OH", lat: 38.7, lon: -82.45, name: "100 High St, Coal Grove, OH", town: "Coal Grove" } };
+const c3n = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
+assert.match(c3n.image, /^map NOT FOUND in Lawrence County, OH, but .* is in Gallia County, OH/); assert.equal(img(c3n.id).lat, undefined);
+
 // lat/lon given instead of q: no search, but what is at the point (its town) is looked up; with an old image
 // Worker (404) the post is saved as before and quietly gets no note.
 seen = []; answer = "old";

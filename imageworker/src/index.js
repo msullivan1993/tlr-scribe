@@ -309,6 +309,30 @@ async function locate(q, mode, l3, token) {
   return { pick: null, candidates, fallback: true, area: town ? { ...town, mode: "town" } : area ? { ...area, mode: "county" } : null };
 }
 
+// THE COUNTY NEXT DOOR (2026-12-30: Huntington FD, a Cabell County WV department, was paged to a hospital at a Huntington
+// address that is over the line in Wayne County, and the search kept to Cabell found nothing). For a house number the
+// expected county does not have: the one bordering county of the same state where Census has that exact number and
+// street in the town that was given. Never without a town, never for a street alone, and null when two counties fit.
+// The caller is told the other county; the search itself stays inside the expected one.
+const EDGE = 0.02; // degrees: bordering counties' boxes overlap or all but touch
+function boxesTouch(a, b) { return !!(a && b && a[0] <= b[2] + EDGE && b[0] <= a[2] + EDGE && a[1] <= b[3] + EDGE && b[1] <= a[3] + EDGE); }
+async function neighborAddress(q, mode, l3, token) {
+  const want = expectedCounty(l3);
+  q = normQuery(q);
+  if (!want || !["pin", "block"].includes(mode) || crossOf(q) || !/^\s*\d+[A-Z]?\s/i.test(q)) return null;
+  const towns = townsOf(q, l3);
+  if (!towns.length) return null;
+  const hits = (await censusAll(`${q.split(",")[0]}, ${want.st}`)).filter((c) => c.county && c.st === want.st && inCounty(c, want) === false && inTown(c, towns) && exactAddress(q, c.name));
+  if (!hits.length || new Set(hits.map((c) => normCounty(c.county))).size > 1) return null;
+  const name = hits[0].county.replace(/\s+(?:County|Parish|Borough)$/i, "");
+  const [home, next] = await Promise.all([areaOf(want, token), areaOf({ county: normCounty(name), name, st: want.st }, token)]);
+  if (!home || !next || !boxesTouch(home.bbox, next.bbox)) return null;
+  // The usual search in that county (Mapbox's point is on the building, Census's is along the street).
+  const r = await locate(q, mode, `${hits[0].place}, ${name} Co, ${want.st}`, token).catch(() => ({ pick: null }));
+  const pick = r.pick && r.pick.type === "address" && exactAddress(q, r.pick.name) ? r.pick : hits[0];
+  return { county: `${name} County, ${want.st}`, lat: pick.lat, lon: pick.lon, name: pick.name, town: pick.locality || pick.place || hits[0].place };
+}
+
 // AUTH: sig = HMAC-SHA256(IMAGE_KEY, the other parameters sorted as k=v joined by &), first 40 hex characters,
 // as the main Worker builds it, so the key itself never travels. The old ?key=IMAGE_KEY still works until
 // IMAGE_REQUIRE_SIG=on is set (deploy the new main Worker first, then turn it on).
@@ -376,6 +400,10 @@ export default {
       const r = await locate(q, mode, l3, env.MAPBOX_TOKEN).catch(() => ({ pick: null }));
       const want = expectedCounty(l3);
       const county = want ? `${want.name} County, ${want.st}` : null;
+      // Only when the county has neither this address nor its street.
+      const num = (normQuery(q).match(/^\s*\d+[A-Z]?\s/i) || [""])[0];
+      const here = r.pick && (exactAddress(normQuery(q), r.pick.name) || exactAddress(normQuery(q), num + r.pick.name));
+      const neighbor = (!here && (await neighborAddress(q, mode, l3, env.MAPBOX_TOKEN).catch(() => null))) || undefined;
       if (r.pick) {
         const newMode = r.streetOnly && (mode === "pin" || mode === "block") ? "road" : mode;
         return Response.json({ found: true, lat: r.pick.lat, lon: r.pick.lon, name: r.pick.name, source: r.pick.source, mode: newMode,
@@ -384,10 +412,10 @@ export default {
           also: ["address", "street"].includes(r.pick.type) ? uniq((r.candidates || []).filter((c) => c.type === r.pick.type && c.inCounty === true && exactAddress(c.name, r.pick.name) && metersApart(c, r.pick) > (c.type === "address" ? 1500 : 5000)).map((c) => c.name)).slice(0, 3) : [],
           exact: r.pick.type === "address", street_only: !!r.streetOnly, county, checked: !!want,
           // The community (or else the post office town) the map puts this point in, for a post whose place has no town.
-          town: r.pick.locality || r.pick.place || "" });
+          town: r.pick.locality || r.pick.place || "", neighbor });
       }
-      if (r.area) return Response.json({ found: false, area_only: true, lat: r.area.lat, lon: r.area.lon, name: r.area.name, mode: r.area.mode, county, checked: true });
-      return Response.json({ found: false, county, checked: !!want });
+      if (r.area) return Response.json({ found: false, area_only: true, lat: r.area.lat, lon: r.area.lon, name: r.area.name, mode: r.area.mode, county, checked: true, neighbor });
+      return Response.json({ found: false, county, checked: !!want, neighbor });
     }
 
     // Cache by the request without the key or signature.
