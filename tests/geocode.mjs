@@ -42,11 +42,11 @@ assert.deepEqual(routeVariants("900 County Road 171, Lawrence County, OH", "OH")
 assert.deepEqual(streetOnly("1200 Winchester Ave, Ashland, KY"), ["Winchester Ave, Ashland, KY"]);
 assert.deepEqual(streetOnly("KY 773 and Campbell Hollow Road, Carter County, KY"), ["KY 773, Carter County, KY", "Campbell Hollow Road, Carter County, KY"]);
 
-// Mapbox wrong county, Census right: Census wins; searches carry the county box.
+// Mapbox wrong county, Census right: Census wins; the search is not boxed (a box makes Mapbox offer a similar street).
 mb = { "100 High Street, Coal Grove, OH": [["Rowan County", "address"]] }; cen = { "100 High Street, Coal Grove, OH": "Lawrence County" };
 let r = await locate("100 High Street, Coal Grove, OH", "pin", L3, "t");
 assert.equal(r.pick.source, "Census");
-assert.ok(calls.some((c) => c.endsWith("|box")));
+assert.ok(!calls.some((c) => c.endsWith("|box")));
 // Both right: Mapbox first. A later result in the list counts (limit 5), not only the first.
 mb = { "100 High Street, Coal Grove, OH": [["Rowan County", "address"], ["Lawrence County", "address"]] };
 r = await locate("100 High Street, Coal Grove, OH", "pin", L3, "t");
@@ -74,6 +74,7 @@ assert.ok(calls.includes("census|4400 Hall Road, Ironton, OH 45638"));
 mb = { "100 High Street, Coal Grove, OH": [["Rowan County", "address"]], "Coal Grove, Lawrence County, OH": [["Lawrence County", "place"]] }; cen = {};
 r = await locate("100 High Street, Coal Grove, OH", "pin", L3, "t");
 assert.equal(r.pick, null); assert.equal(r.fallback, true); assert.equal(r.area.mode, "town");
+assert.ok(calls.includes("place,locality,neighborhood|Coal Grove, Lawrence County, OH|box"));
 // No town match either (township): the county itself.
 mb = {};
 r = await locate("100 Nowhere Road, Lawrence County, OH", "pin", "Windsor Twp, Lawrence Co, OH", "t");

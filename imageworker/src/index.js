@@ -238,8 +238,8 @@ function pickAddress(q, hits, census, towns) {
   return metersApart(hit, c) > (sure ? 1500 : 500) ? c : hit;
 }
 
-// Pick a location. Every search is kept inside the incident's county (line 3) and a result is only used when
-// it is in that county; for a house number the town is compared too (pickAddress). In order: Mapbox for the place as written; Census for street addresses; Mapbox again
+// Pick a location. A result is only used when it is in the incident's county (line 3); for a house number the town is
+// compared too (pickAddress). In order: Mapbox for the place as written; Census for street addresses; Mapbox again
 // for other spellings of a state route and with the community from line 3; then the street alone (drawn as a
 // road area, never a pin). Returns { pick, candidates, streetOnly } or, when nothing in the county matches,
 // { pick: null, fallback: true, area } where area is the town or county to show without a pin.
@@ -258,7 +258,10 @@ async function locate(q, mode, l3, token) {
   // Census finds a house number and street with only the state, and its answers are kept to the incident's county.
   const stateWide = (address || cross) && want && want.st ? censusAll(`${q.split(",")[0]}, ${want.st}`) : [];
   const [area, wide, ...cs] = await Promise.all([areaOf(want, token), stateWide, ...censusQs.map(censusGeocode)]);
-  const opts = area ? { bbox: area.bbox || undefined, proximity: [area.lon, area.lat] } : {};
+  // Address and street searches are not boxed to the county: boxed, Mapbox offers another street of the county with a
+  // similar name ("Valley Drive" for a Spring Valley Drive the county lacks) and good() would take it. Results are
+  // still only used when they are in the county. The town search for the area view is boxed.
+  const opts = {}, boxed = area ? { bbox: area.bbox || undefined, proximity: [area.lon, area.lat] } : {};
   const candidates = [];
   const judge = (c) => ({ ...c, inCounty: inCounty(c, want) });
   // In the county; or county not reported but inside the county's box; or no county to check against.
@@ -306,7 +309,7 @@ async function locate(q, mode, l3, token) {
   const m = String(l3 || "").match(/^\s*([^,]+?)\s*,\s*[^,]+?\s+(?:Co|County|Parish|Borough)\.?\s*,/);
   let town = null;
   if (m && !/\b(?:Twp|Township)\b/i.test(m[1])) {
-    town = (await geocodeAll(`${m[1]}, ${want.name} County, ${want.st}`, GEO_TYPES.town, token, opts).catch(() => [])).map(judge).find(good) || null;
+    town = (await geocodeAll(`${m[1]}, ${want.name} County, ${want.st}`, GEO_TYPES.town, token, boxed).catch(() => [])).map(judge).find(good) || null;
   }
   return { pick: null, candidates, fallback: true, area: town ? { ...town, mode: "town" } : area ? { ...area, mode: "county" } : null };
 }

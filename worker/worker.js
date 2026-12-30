@@ -4282,6 +4282,7 @@ async function locateMap(env, img) {
     if (!d || typeof d.found !== "boolean") { console.warn("locate", r.status); return { img, note: `map check unavailable (image Worker ${u.host}${u.pathname} answered ${r.status}: ${body.replace(/\s+/g, " ").slice(0, 60)}${env.IMAGE_WORKER ? "; via binding" : ""}); the map is looked up when it is drawn.` }; }
     const fix = "Fix it with post_update: lat and lon from the road file (ROAD POINTS or INTERSECTIONS), or a q the map can find (the block's first house number and the street with an incorporated town, or the cross streets).";
     const noCounty = d.checked ? "" : ` Line 3 has no county ("<town>, <County> Co, <ST>"), so the result could not be checked.`;
+    if (d.neighbor && d.neighbor.county) return { img, note: `map NOT FOUND in ${d.county}, but "${d.neighbor.name}" is in ${d.neighbor.county}, next door. If that is the address the radio gave, fix the post with post_update: ${d.neighbor.county} in the header's place and on line 3, with lat ${(+d.neighbor.lat).toFixed(5)} and lon ${(+d.neighbor.lon).toFixed(5)}.` };
     if (d.found && Number.isFinite(+d.lat) && Number.isFinite(+d.lon)) {
       const out = { ...img, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5) };
       if (d.mode && d.mode !== img.mode) out.mode = d.mode;
@@ -4289,7 +4290,6 @@ async function locateMap(env, img) {
       const town = d.town && d.county ? `; town on the map: ${d.town} (use it when the post's place has no town: "${d.town}, ${d.county.replace(/, ([A-Z]{2})$/, ", $1")}")` : "";
       return { img: out, note: `map: ${d.name || "found"} [${d.source || "map"}]${d.county ? ", in " + d.county : ""}${how}${town}${noCounty}` };
     }
-    if (d.neighbor && d.neighbor.county) return { img, note: `map NOT FOUND in ${d.county}, but "${d.neighbor.name}" is in ${d.neighbor.county}, next door. If that is the address the radio gave, fix the post with post_update: ${d.neighbor.county} in the header's place and on line 3, with lat ${(+d.neighbor.lat).toFixed(5)} and lon ${(+d.neighbor.lon).toFixed(5)}.` };
     if (d.area_only) return { img, note: `map NOT FOUND: "${img.q}" has no match in ${d.county || "the county"}; the image shows ${d.name || "the area"} without a marker. ${fix}` };
     return { img, note: `map NOT FOUND: "${img.q}" was not found and the image cannot be drawn.${noCounty} ${fix}` };
   } catch (e) {
