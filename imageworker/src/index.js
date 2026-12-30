@@ -135,8 +135,10 @@ async function townAt(lat, lon, token) {
 async function areaOf(want, token) {
   if (!want) return null;
   const rs = await geocodeAll(`${want.name} County, ${want.st}`, "district", token, { limit: 3 }).catch(() => []);
-  const hit = rs.find((r) => normCounty(r.name) === want.county && (!r.st || r.st === want.st));
-  return hit ? { lon: hit.lon, lat: hit.lat, bbox: hit.bbox, name: hit.name, source: "Mapbox", county: hit.name, st: want.st } : null;
+  // r.county is the county's own name; r.name is Mapbox's full_address ("Cabell County, West Virginia, United States"),
+  // which never equals it (until 2026-12-30 that was compared, so no search was ever kept to the county's box).
+  const hit = rs.find((r) => normCounty(r.county) === want.county && (!r.st || r.st === want.st));
+  return hit ? { lon: hit.lon, lat: hit.lat, bbox: hit.bbox, name: hit.county, source: "Mapbox", county: hit.county, st: want.st } : null;
 }
 
 // "9500 West US 60, Carter County, KY": a direction word in front of a route number confuses geocoders ("West" ->

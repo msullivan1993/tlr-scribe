@@ -16,7 +16,7 @@ globalThis.fetch = async (u) => {
   if (u.hostname === "api.mapbox.com") {
     const q = u.searchParams.get("q"), types = u.searchParams.get("types");
     calls.push(`${types}|${q}|${u.searchParams.get("bbox") ? "box" : ""}`);
-    if (types === "district") return new Response(JSON.stringify({ features: [feat(null, "district", "Lawrence County", { bbox: [-82.9, 38.4, -82.4, 38.8] })] }));
+    if (types === "district") return new Response(JSON.stringify({ features: [feat(null, "district", "Lawrence County", { full_address: "Lawrence County, Ohio, United States", bbox: [-82.9, 38.4, -82.4, 38.8] })] }));
     const hits = mb[q] || [];
     return new Response(JSON.stringify({ features: hits.map(([c, t, x]) => { const f = feat(c, t, (x && x.name) || q); if (x && x.at) f.geometry.coordinates = x.at; if (x && x.ctx) Object.assign(f.properties.context, x.ctx); return f; }) }));
   }
@@ -115,7 +115,7 @@ assert.equal(r.pick, null); assert.equal(r.area.mode, "county"); assert.equal(r.
     u = new URL(String(u));
     if (u.hostname === "api.mapbox.com") {
       const q = u.searchParams.get("q"), n = q.split(" County")[0];
-      if (u.searchParams.get("types") === "district") return Response.json({ features: boxes[n] ? [feat(null, "district", `${n} County`, { bbox: boxes[n] })] : [] });
+      if (u.searchParams.get("types") === "district") return Response.json({ features: boxes[n] ? [feat(null, "district", `${n} County`, { full_address: `${n} County, Ohio, United States`, bbox: boxes[n] })] : [] });
       return Response.json({ features: [] });
     }
     const st = / WV$/.test(u.searchParams.get("address")) ? "WV" : "OH";
