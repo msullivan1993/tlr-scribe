@@ -5734,15 +5734,32 @@ async function mapCross(env, roads, county, town) {
   const d = await mapLocate(env, `${said}, ${town ? town + ", " : ""}${st}`, `${town ? town + ", " : ""}${m[1]} Co, ${st}`, "pin");
   const none = { said, found: false, next: `The map service has no such crossing (it rarely knows a route by its number). Look in the road file before leaving it out: grep the INTERSECTIONS lines naming both roads ("28th Street & US 23 = lat,lon"). A pair listed more than once is in more than one town: take the point in or beside the paged department's town.` };
   const found = String(d.name || "").split(",")[0].split(/\s+(?:&|and)\s+/i);
-  if (!d.found || !d.checked || found.length !== 2) return none;
+  if (!d.found || !d.checked || found.length !== 2) return await crossRoads(env, none, roads, county, town);
   for (const pair of [found, [found[1], found[0]]]) {
     const same = roads.map((r, i) => sameStreet(r, pair[i]));
     if (!same.every((s) => s && s.kind)) continue;
     return { said, found: true, crossing: true, map_name: d.name, town: d.town ? addrTitle(d.town) : undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: "pin",
       location: roads.map((r, i) => addrTitle(same[i].added || same[i].split ? fullRoadWord(pair[i]) : r)).join(" and ") };
   }
-  return none;
+  return await crossRoads(env, none, roads, county, town);
 }
+// ONE ROAD OF A CROSSING (2026-12-30, Cabell WV crash at "GLENBRIER LANE AND OHIO RIVER ROAD", said by three dispatch
+// channels): the map lacked the crossing but had the lane, which nobody asked about alone, so the lane was dropped and
+// the post went out on a county map. Each road is looked up by itself; route numbers have no one point and are left out.
+async function crossRoads(env, none, roads, county, town) {
+  const roadsFound = [];
+  for (const r of roads) {
+    const [a] = /\d/.test(r) && !ADDR_ORDINAL.test(r.split(/\s+/)[0]) ? [] : heardAddresses(r);
+    if (!a) continue;
+    try {
+      const f = await mapAddress(env, a, county, town);
+      if (f.found && !f.other_county) roadsFound.push({ location: f.location, map_name: f.map_name, town: f.town, lat: f.lat, lon: f.lon, ...(f.also ? { also: f.also } : {}) });
+    } catch (e) { console.warn("one road of a crossing", String(e)); }
+  }
+  if (!roadsFound.length) return none;
+  return { ...none, roads_found: roadsFound, next: `The map has no point for this crossing, but it has ${roadsFound.map((f) => f.location).join(" and ")}: each road in roads_found is verified (ROAD CHECK 3), so never drop it from the post. ${CROSS_POINT}` };
+}
+const CROSS_POINT = `When the other road is verified too, write the crossing ("<road> and <road>"). Point, image mode "pin": the road file's INTERSECTIONS line naming both roads; without one, python3 tools/roadpoint.py <county>-<st> "<the longer road>" 0 --from <lat>,<lon> with the shorter road's point; if that says NOT FOUND, the shorter road's own lat and lon with mode "road".`;
 // THE COUNTY NEXT DOOR (2026-12-30, Huntington FD paged to a hospital over the line in Wayne County WV): the county asked
 // for lacks the address, and the image Worker found that exact number, street and town in one bordering county.
 function neighborAnswer(a, said, near, x) {
@@ -5800,18 +5817,28 @@ async function pointFromHeader(env, img, text) {
     return out;
   } catch (e) { console.warn("point from header", String(e)); return img; }
 }
-async function mapBeforeHold(env, db, text, hold, note, heard, now, asked) {
+// "GLENBRIER LANE AND OHIO RIVER ROAD, HUNTINGTON" -> both roads, each with the town, to look up one at a time.
+function splitCrossings(heard) {
+  return String(heard || "").split(/[\n;|]+/).map((part) => {
+    const roads = heardCross(part), town = part.split(",")[1];
+    return roads ? roads.map((r) => (town ? `${r},${town}` : r)).join(";") : part;
+  }).join(";");
+}
+// Also asked of an auto-post that has a road but only a county map (2026-12-30, the same crash: only holds were checked).
+async function mapBeforeHold(env, db, text, hold, note, heard, now, asked, img) {
   if (!imagesOn(env) || !env.IMAGE_KEY || !env.IMAGE_BASE) return null;
   const parts = text.split("\n")[0].split(" · ").map((x) => x.trim());
   if (parts.length < 3 || !HOLD_TYPE.test(parts[0]) || /^dry run/i.test(note)) return null;
   const why = String(hold || "").trim().toLowerCase(), loc = parts.length >= 4 ? parts.slice(1, -2).join(" · ") : "";
   const overRoad = why === "location" || HOLD_ROAD_NOTE.test(note);
-  if (why === "sensitive" || (loc && (asked || !overRoad)) || /\b(two places|map point outside)\b/i.test(note)) return null;
+  const countyMap = !!(asked && loc && img && img.mode === "county");
+  if (why === "sensitive" || (loc && !countyMap && (asked || !overRoad)) || /\b(two places|map point outside)\b/i.test(note)) return null;
   const place = /^(?:(.+?), )?([^,]+? (?:County|Parish|Borough), [A-Z]{2})$/.exec(parts[parts.length - 2]);
   if (!place) return null;
   if (!String(heard || "").trim())
-    return `Nothing was saved. This ${loc ? "crash or fire is held over its location" : "crash or fire has no location in its header"}, so the Worker checks the map first: send it again with heard = the house number and road, or the road, exactly as the radio said it ("259 UPPER BIG CREEK"; several separated by ";", a town after a comma: "147 CRANEY ROAD, OCEANA"). Look at every line of the call, all channels. Send heard "none" only if no line gave a road or address.`;
-  for (const a of heardAddresses(`${heard};${note}`)) {
+    return `Nothing was saved. This ${countyMap ? "auto-post has only a county map" : loc ? "crash or fire is held over its location" : "crash or fire has no location in its header"}, so the Worker checks the map first: send it again with heard = the house number and road, or the road, exactly as the radio said it ("259 UPPER BIG CREEK"; several separated by ";", a town after a comma: "147 CRANEY ROAD, OCEANA"; both roads of a crossing). Look at every line of the call, all channels. Send heard "none" only if no line gave a road or address.`;
+  const crossing = String(heard).split(/[\n;|]+/).some((p) => heardCross(p));
+  for (const a of heardAddresses(`${splitCrossings(heard)};${note}`)) {
     // The longest start of it that was said: words after the name ("... garbled", "... fully involved") fall away.
     let said = false;
     while (!(said = await saidOnRadio(db, a, now).catch(() => false)) && a.num && a.street.includes(" ")) a.street = a.street.replace(/\s+\S+$/, "");
@@ -5822,6 +5849,7 @@ async function mapBeforeHold(env, db, text, hold, note, heard, now, asked) {
     if (loc.toLowerCase().includes(f.location.toLowerCase())) continue; // already written
     const point = `location "${f.location}"${f.town ? `, town ${f.town} (unless the radio named another)` : ""}${f.other_county ? `, county ${f.other_county} (the address is over the county line: use it in the header and on image line 3)` : ""}, image mode "${f.mode}" with lat ${f.lat} and lon ${f.lon}`;
     if (f.also) return `Nothing was saved. The map has "${f.said}" in more than one place in ${place[2]}: ${f.map_name}; ${f.also.join("; ")}. Use the one in or beside the paged department's area (for the first: ${point}) and send it again, with auto_post_minutes if the incident meets AUTO-POST. Only if nothing tells them apart, send it with hold "location" and the note "address in two places".`;
+    if (crossing && !a.num) return `Nothing was saved. The map has a road of the crossing the radio gave, so that road is verified (ROAD CHECK 3) and stays in the post: "${f.said}" = ${f.map_name}, at lat ${f.lat} and lon ${f.lon}${f.town ? `, town ${f.town} (unless the radio named another)` : ""}. ${CROSS_POINT} Then send it again, with auto_post_minutes if the incident meets AUTO-POST. Only when that point is clearly outside the paged department's area, use the note "map point outside the area".`;
     return `Nothing was saved. The map has the address the radio gave, so the location is verified (ROAD CHECK 3): "${f.said}" = ${f.map_name}. Write ${point}. If the incident meets AUTO-POST, send it again with auto_post_minutes; if something other than the location holds it, send it with this location and that hold. Only when that point is clearly outside the paged department's area, use hold "location" with the note "map point outside the area".`;
   }
   return null;
@@ -6383,7 +6411,7 @@ const POST_TOOLS = [
     inputSchema: { type: "object", required: ["text"], properties: {
       text: { type: "string" }, incident_id: { type: "integer" }, auto_post_minutes: { type: "integer" },
       hold: { type: "string", enum: HOLD_REASONS, description: "Why a crash or fire is a draft and not an auto-post: not_confirmed = no CONFIRMED condition is met; location = no listed or STRONG road, block or intersection, and no clearly named business or landmark (one needs no road); sensitive = SENSITIVE, SERIOUS (when those stay drafts) or a person struck by a train; category = its category is not auto; unclear = it is doubtful that it happened, or two incidents may be mixed." },
-      heard: { type: "string", description: "For a crash or fire held over its location, or with no location in its header: the house number and road exactly as the radio said it (\"259 UPPER BIG CREEK\"; several separated by \";\", a town after a comma), or \"none\". The Worker looks it up on the map and refuses the hold when the map has it." },
+      heard: { type: "string", description: "For a crash or fire held over its location, with no location in its header, or auto-posting with only a county map: the house number and road exactly as the radio said it (\"259 UPPER BIG CREEK\"; several separated by \";\", a town after a comma), or \"none\". The Worker looks it up on the map and refuses the hold when the map has it." },
       note: { type: "string", description: "With hold: the detail, in a few words. DRY RUN: \"dry run: would auto-post (<category>: <confirming words>)\". Saved in the post's history." },
       image: { type: "object", properties: { e: { type: "string" }, l1: { type: "string" }, l2: { type: "string" }, l3: { type: "string" }, mode: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, z: { type: "string" }, pts: { type: "string", description: "Storm roundups only, with mode \"pins\": \"<lat>,<lon>;<lat>,<lon>~\", one per bullet; \"<community>, <County> County, <ST>~\" when only the community is known." } } },
     } },
@@ -6402,7 +6430,7 @@ const POST_TOOLS = [
   },
   {
     name: "map_address",
-    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\", or two roads that meet, \"28TH STREET AND LOUISA STREET\"; no road word added that nobody said: \"3100 LOUISA\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. other_county = that county has no such address, but the bordering county named there has the exact number, street and town (a city department working over the line): write that county in the header and on image line 3. Give the town, or the next county is not tried. found false = not on the map; nearest is only what the map offered instead.",
+    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\", or two roads that meet, \"28TH STREET AND LOUISA STREET\"; no road word added that nobody said: \"3100 LOUISA\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. other_county = that county has no such address, but the bordering county named there has the exact number, street and town (a city department working over the line): write that county in the header and on image line 3. Give the town, or the next county is not tried. roads_found (two roads): the map lacks the crossing but has these roads; they are verified and stay in the post, and next says where the point goes. found false without it = not on the map; nearest is only what the map offered instead.",
     inputSchema: { type: "object", required: ["address", "county"], properties: { address: { type: "string" }, county: { type: "string" }, town: { type: "string" } } },
   },
   {
@@ -6480,7 +6508,7 @@ async function postTool(name, a, env) {
     const asked = Number.isFinite(Number(a.auto_post_minutes)) && Number(a.auto_post_minutes) > 0;
     const refusal = asked ? null : draftHoldRefusal(env, text, img, a.hold, note);
     if (refusal) throw new Error(refusal);
-    const onMap = await mapBeforeHold(env, db, text, a.hold, note, a.heard, now, asked);
+    const onMap = await mapBeforeHold(env, db, text, a.hold, note, a.heard, now, asked, img);
     if (onMap) throw new Error(onMap);
     // The duplicate check and the save are one step for overlapping runs: the row goes in only if no post was added
     // since the check (MAX(id) unchanged); otherwise the check runs again, now seeing the other run's post.

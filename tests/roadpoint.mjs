@@ -39,6 +39,10 @@ try {
   assert.match(run("Main Road", "1"), /^AMBIGUOUS .* no other road/);
   assert.match(run("Main Road", "1", "--from", "Sample Hollow Road"), /^AMBIGUOUS .* branches/); // north or south
   assert.match(run("Sample Hollow Road", "abc"), /^NOT FOUND miles/);
+  // 0 miles from a point beside the road: the nearest point on it; never from the road's own mouth, nor from far away.
+  assert.match(run("Sample Hollow Road", "0", "--from", "37.40001,-81.50101"), /^POINT 37\.40\d+,-81\.50\d+ \(\d+ m from .* nearest point on /);
+  assert.match(run("Sample Hollow Road", "0", "--from", "37.90000,-81.50000"), /^NOT FOUND .* too far/);
+  assert.match(run("Sample Hollow Road", "0"), /^NOT FOUND miles/);
   assert.match(spawnSync(py, [join(here, "..", "tools", "roadpoint.py"), "nope-wv", "X", "1"], { cwd: dir, encoding: "utf8" }).stdout, /^NOT FOUND no local\/roads\/shapes/);
   // tools/fetch_roads.py's shape writer, from Overpass-style ways, read back by roadpoint.py.
   const mk = spawnSync(py, ["-c", `

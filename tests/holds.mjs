@@ -111,6 +111,24 @@ for (const said of ["28TH STREET AND LORETTA", "28TH STREET & LORETTA STREET", "
 const miss = await look("28TH STREET AND US 23"); // the map answers with one street only: not the crossing
 assert.equal(miss.found, false); assert.match(miss.next, /INTERSECTIONS/);
 assert.match(await look("GARBLED"), /^ERR .*address needs/);
+// ONE ROAD OF A CROSSING (2026-12-30, Cabell WV): the map lacks the crossing but has one road by itself, in either order.
+maps["SAMPLEBRIER LANE"] = { name: "Samplebrier Ln, Mapletown, KY", town: "Mapletown", exact: false };
+delete maps["28TH STREET, "];
+for (const said of ["SAMPLEBRIER LANE AND LONG RIVER ROAD", "LONG RIVER ROAD AND SAMPLEBRIER LANE"]) {
+  maps[said] = { found: false };
+  const x = await look(said);
+  assert.deepEqual([x.found, x.roads_found.map((f) => [f.location, f.lat])], [false, [["Samplebrier Lane", "38.10000"]]], said);
+  assert.match(x.next, /never drop it/);
+}
+assert.equal((await look("LONG RIVER ROAD AND US 23")).roads_found, undefined);
+// An auto-post with a road but only a county map must say what was heard; the road it left out is found and refuses it.
+heardOn("STATION 4 SAMPLEBRIER LANE AND LONG RIVER ROAD FOR A CRASH");
+const wide = (over = {}) => ({ text: post(CRASH, "Long River Road", "Pike County, KY"), auto_post_minutes: 10, image: { e: "🚗", l1: "CRASH", l3: "Pike Co, KY", mode: "county", q: "Pike County, KY" }, ...over });
+await no(wide(), /only a county map.*send it again with heard/);
+for (const heard of ["SAMPLEBRIER LANE AND LONG RIVER ROAD", "LONG RIVER ROAD AND SAMPLEBRIER LANE, MAPLETOWN"]) await no(wide({ heard }), /"SAMPLEBRIER LANE" = Samplebrier Ln.*lat 38\.10000.*roadpoint/);
+assert.equal((await create(wide({ heard: "LONG RIVER ROAD" }), menv)).state, "scheduled");
+assert.equal((await create(wide({ heard: "SAMPLEBRIER LANE AND LONG RIVER ROAD", note: "map point outside the area" }), menv)).state, "scheduled");
+assert.equal((await create(wide({ text: post(CRASH, "Long River Road and Samplebrier Lane", "Mapletown, Pike County, KY"), image: { e: "🚗", l1: "CRASH", l3: "Mapletown, Pike Co, KY", mode: "pin", lat: "38.1", lon: "-82.1" } }), menv)).state, "scheduled");
 // THE COUNTY NEXT DOOR (2026-12-30): the answer names the other county; a hold is refused with it; a header that prints
 // the paged department's county never takes the other county's point by itself; without a neighbor nothing changes.
 heardOn("ENGINE 1 1540 SAMPLE VALLEY DRIVE FOR A STRUCTURE FIRE");

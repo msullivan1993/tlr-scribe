@@ -13,6 +13,9 @@ Where the distance is counted from:
   (none)            the road's mouth: its only end that meets another road. A road with several such ends (it runs
                     between two roads) is ambiguous without --from.
 
+  <miles> 0 with --from <lat>,<lon>: the point on the road nearest that point (up to 500 m off it), for a crossing the
+                    map lacks: the side road's own point gives the place on the main road.
+
 Prints one line:
   POINT <lat>,<lon> (<miles> mi along <road> from <start>)
   AMBIGUOUS <why>; candidates: ...   use --from, or map the road without a pin
@@ -78,6 +81,15 @@ def key(p):
     return (round(p[0], 5), round(p[1], 5))
 
 
+def onto(p, a, b):
+    """The point of segment a-b nearest p."""
+    k = math.cos(math.radians(p[0]))
+    dy, dx = b[0] - a[0], (b[1] - a[1]) * k
+    n = dx * dx + dy * dy
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * dy + (p[1] - a[1]) * k * dx) / n)) if n else 0.0
+    return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+
+
 def main(argv):
     frm = None
     if "--from" in argv:
@@ -93,7 +105,8 @@ def main(argv):
         miles = float(miles)
     except ValueError:
         return f"NOT FOUND miles must be a number, not {miles!r}"
-    if not 0 < miles < 100:
+    at = re.match(r"^\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*$", frm or "")
+    if not 0 < miles < 100 and not (miles == 0 and at):
         return "NOT FOUND miles must be between 0 and 100"
     ways = load(slug)
     if ways is None:
@@ -103,6 +116,13 @@ def main(argv):
     if not mine:
         return f"NOT FOUND {road} is not in the shapes for {slug} (check the road file's spelling)"
     label = next(x for x in mine[0][0] if norm(x) == want)
+    if miles == 0:
+        p = tuple(float(x) for x in frm.split(","))
+        best = min((onto(p, a, b) for _, pts in mine for a, b in zip(pts, pts[1:])), key=lambda c: dist(c, p))
+        off = dist(best, p)
+        if off > 500:
+            return f"NOT FOUND {frm} is {off:.0f} m from {label}, too far to be where it meets it"
+        return f"POINT {best[0]:.5f},{best[1]:.5f} ({off:.0f} m from {frm.strip()}, the nearest point on {label})"
     # The road's graph: points are nodes, consecutive points are edges.
     adj = defaultdict(dict)
     for _, pts in mine:
