@@ -5189,13 +5189,15 @@ async function shareRemove(env, db, id) {
 // AUTOMATIC SHARES (MAIN_SHARE "auto", default off): confirmed, serious calls only. The type at the start of the first
 // line carries both, since the rules give these labels only once a unit confirms them, so MAIN_SHARE_TYPES lists labels,
 // matched whole ("Vehicle Crash with Entrapment" is not "Vehicle Crash, Possible Entrapment"). "helicopter" in the
-// list is a crash or a person struck whose post says a medical helicopter was asked for.
+// list is a crash or a person struck whose post says a medical helicopter was asked for; "any crash" is every crash or
+// person struck, whatever the rest of the label says.
 const SHARE_TYPES_DEFAULT = "Working Structure Fire; Vehicle Crash with Entrapment; Train vs. Vehicle Crash; Shooting; Shots Fired; Explosion; Hazmat; Gas Leak; Gas Line Break; helicopter";
 function shareWorthy(env, text) {
   const body = String(text || "").split(FOOTER_START)[0], header = body.split("\n")[0];
   const type = header.split(" · ")[0].replace(/^\S+\s+/, "").trim().toLowerCase();
   const want = String(env.MAIN_SHARE_TYPES || SHARE_TYPES_DEFAULT).split(";").map((x) => x.trim().toLowerCase()).filter(Boolean);
   if (want.includes(type)) return true;
+  if (want.includes("any crash") && /\b(crash|struck)\b/.test(type)) return true;
   return want.includes("helicopter") && /\b(crash|struck)\b/.test(type) && /\bmedical helicopter\b/i.test(body);
 }
 // Cron: only auto-posts (what the owner publishes by hand is his to share), from the last 3 hours, so a call that turns
@@ -5217,6 +5219,27 @@ async function autoShare(env, db) {
       if (hook) await sendDiscord(env, "⚠️ Not shared", `Post ${r.id}: ${String(e.message || e).slice(0, 300)}. Share it from the review page if you want it.`, 0xe67e22, hook).catch(() => {});
     }
   }
+}
+// Why a post on another Page was or wasn't shared on the main Page (post_stats main_shares). Read-only: the settings in
+// force, and each such post with its share, or the first autoShare condition it does not meet as it reads now.
+async function shareReport(env, days) {
+  if (!multiPage(env)) return { error: "only one Facebook Page is set up" };
+  const db = await postsDb(env), now = Date.now(), cap = envNum(env, "MAIN_SHARE_MAX_PER_DAY", 6);
+  const rows = (await db.prepare(`SELECT p.*, s.fb_id AS s_id, s.fb_url AS s_url, s.error AS s_error, s.auto AS s_auto, s.created_at AS s_at, s.post_id AS s_row
+      FROM posts p LEFT JOIN post_shares s ON s.post_id = p.id WHERE p.state = 'published' AND p.published_at > ?1 ORDER BY p.id DESC LIMIT 300`).bind(now - days * 86400000).all()).results || [];
+  const out = [];
+  for (const r of rows) {
+    const src = r.s_row ? null : await shareSource(env, db, r);
+    if (!r.s_row && !src) continue; // on the main Page in full
+    const hold = contentHold(r.text.split(FOOTER_START)[0]);
+    const why = r.s_id ? null : r.s_row ? r.s_error || "no answer from Facebook recorded"
+      : !shareWorthy(env, r.text) ? "type not in MAIN_SHARE_TYPES" : r.published_by !== "worker" ? "not an auto-post"
+      : hold ? `held: ${hold}` : now - r.published_at > 3 * 3600000 ? "qualifies as it reads now, but was not shared within 3 hours (sharing off, the daily cap, or it qualified later)" : "qualifies: due at the next minute, unless sharing is off or the daily cap is reached";
+    out.push({ id: r.id, title: r.text.split("\n")[0].slice(0, 120), published: localTime(r.published_at), shared: !!r.s_id, ...(r.s_row ? { auto: !!r.s_auto, at: r.s_at ? localTime(r.s_at) : null, url: r.s_url } : {}), ...(why ? { why } : {}), ...(r.s_id && r.s_error ? { error: r.s_error } : {}) });
+  }
+  const n = await db.prepare("SELECT COUNT(*) AS n FROM post_shares WHERE auto = 1 AND created_at > ?1").bind(now - 86400000).first();
+  return { settings: { MAIN_SHARE: env.MAIN_SHARE || "off", AUTO_POST: env.AUTO_POST || "off", MAIN_SHARE_TYPES: env.MAIN_SHARE_TYPES || SHARE_TYPES_DEFAULT, MAIN_SHARE_MAX_PER_DAY: cap, MAIN_SHARE_TAG: env.MAIN_SHARE_TAG || "off" },
+    automatic_last_24h: Number((n || {}).n || 0), posts: out };
 }
 // Settings tab: may this app @mention that Page? Hidden posts on the main Page, each read back and deleted at once.
 // Facebook drops a mention it doesn't allow without an error, so the test compares: the main Page mentioning itself
@@ -6448,6 +6471,7 @@ const POST_TOOLS = [
       limit: { type: "integer", description: "How many single posts to list (default 60, at most 300; 0 for none)." },
       raw: { type: "boolean", description: "Include each listed post's raw insights answer (diagnosis)." },
       probe: { type: "boolean", description: "Diagnose blank views/reach: ask Facebook for each views/reach metric name on one recent post, across Graph API versions, and return what each answer was. Read-only." },
+      main_shares: { type: "boolean", description: "Instead of stats: the main Page share settings in force, and each post on another Page in the last N days (default 7, at most 30) with its share, or why it was not shared. Read-only." },
     } },
   },
   {
@@ -6458,7 +6482,7 @@ const POST_TOOLS = [
 ];
 
 async function postTool(name, a, env) {
-  if (name === "post_stats") return a.probe ? await insightsProbe(env) : await postStats(env, a);
+  if (name === "post_stats") return a.main_shares ? await shareReport(env, Math.min(Math.max(Number(a.days) || 7, 1), 30)) : a.probe ? await insightsProbe(env) : await postStats(env, a);
   if (name === "map_address") {
     const cross = heardCross(a.address);
     if (cross) return await mapCross(env, cross, a.county, String(a.town || "").trim());
@@ -6767,7 +6791,7 @@ const SETTINGS = [
   stg("FB_LINK_COMMENT", "Publishing", "text", "Move the link line to a comment", "on moves the footer's 🎧 line into a comment under each post; another value is the start of the line to move. Empty or off = keep it in the post."),
   stg("FB_LINK_COMMENT_TEXT", "Publishing", "text", "Link comment text", "Replaces that comment's text. Empty = the line itself.", { advanced: true }),
   stg("MAIN_SHARE", "Publishing", "enum", "Share other Pages' posts on the main Page", "off: only when you tap Share to on a post · auto: an auto-post that is only on another Page is shared on the main Page once it is one of the types below. Posts the main Page has in full are never shared.", { def: "off", options: ["off", "auto"] }),
-  stg("MAIN_SHARE_TYPES", "Publishing", "text", "Types shared by themselves", "Incident types as they start a post, separated by \";\". \"helicopter\" = a crash or person struck with a medical helicopter requested.", { def: SHARE_TYPES_DEFAULT }),
+  stg("MAIN_SHARE_TYPES", "Publishing", "text", "Types shared by themselves", "Incident types as they start a post, separated by \";\". \"helicopter\" = a crash or person struck with a medical helicopter requested. \"any crash\" = every crash or person struck.", { def: SHARE_TYPES_DEFAULT }),
   stg("MAIN_SHARE_MAX_PER_DAY", "Publishing", "int", "Most automatic shares per day", "", { def: "6", min: 0, max: 100 }),
   stg("MAIN_SHARE_TAG", "Publishing", "enum", "Tag the other Page in a share", "on: @mentions it, once Test tagging (Facebook Pages) has worked for that Page; until then its plain name is used.", { def: "off", options: ONOFF }),
   stg("FB_API_VERSION", "Publishing", "text", "Graph API version", "", { def: "v25.0", advanced: true, pattern: "^v\\d+\\.\\d+$" }),

@@ -211,11 +211,20 @@ await cron(); assert.ok(shared(no[1]));
   await upd(inj, "Crews requested a medical helicopter, and Air Evac is responding."); await cron(); assert.ok(shared(inj), "helicopter requested later");
   const inj2 = await mk("🚗 Vehicle Crash with Injuries"); await cron(); assert.equal(shared(inj2), null);
   env.MAIN_SHARE_TYPES = "Working Structure Fire; Vehicle Crash with Injuries; helicopter"; await cron();
-  assert.ok(shared(inj2)); assert.equal(shared(plain), null); delete env.MAIN_SHARE_TYPES;
+  assert.ok(shared(inj2)); assert.equal(shared(plain), null);
+  const fire = await mk("🔥 Possible Structure Fire"), brush = await mk("🔥 Brush Fire"), none = await mk("🚗 Vehicle Crash, No Injuries"), ped = await mk("🚗 Pedestrian Struck");
+  env.MAIN_SHARE_TYPES = "Possible Structure Fire; any crash"; await cron();
+  assert.ok([plain, fire, none, ped].every(shared)); assert.equal(shared(brush), null); delete env.MAIN_SHARE_TYPES;
 }
 await rv("shareremove", { id: yes[0] }); count = links.length; await cron(); assert.equal(links.length, count, "a removed share stays removed");
 failWith = 500; const lost = await mk("🔥 Working Structure Fire"); await cron(); failWith = 0; await cron();
 assert.equal(shared(lost), null, "a failed automatic share is left to the owner"); assert.match((await open(lost)).share.error, /may already be on Facebook/);
+{ // the report says what was shared and why the rest was not
+  const rep = await mcp("post_stats", { main_shares: true }); const of = (id) => rep.posts.find((x) => x.id === id);
+  assert.equal(rep.settings.MAIN_SHARE, "auto"); assert.ok(rep.automatic_last_24h > 3); assert.ok(of(yes[1]).shared && of(yes[1]).auto);
+  assert.match(rep.posts.find((x) => /Brush Fire/.test(x.title)).why, /type not in/); assert.match(of(no[4]).why, /not an auto-post/); assert.match(of(no[7]).why, /held: death/);
+  assert.equal(of(yes[0]).why, "removed"); assert.match(of(lost).why, /may already be/); assert.equal(of(no[5]), undefined);
+}
 delete env.MAIN_SHARE; delete env.MAIN_SHARE_MAX_PER_DAY;
 
 // TAG TEST: hidden posts, read back, deleted: the main Page itself, the Page's ID, the ID in its post links.
