@@ -4234,6 +4234,14 @@ function stormMapChecks(env, oldText, newText) {
 // A post whose map point is already coordinates (a mile marker, an intersection, a point along a road) is not
 // searched, so the map never named a town for it: ask the image Worker what is at that point instead. Returns a
 // note for the scribe (PLACE RULES 2b), or null when the lookup is not available.
+// CITY LIMITS, NOT THE MAILING TOWN (2027-01-01, post 2641: a New Boston OH address is mailed as Portsmouth, and the post
+// said Portsmouth): the point is inside another city or village than the town on line 3. "" when they agree.
+const townName = (t) => String(t || "").toLowerCase().replace(/\b(?:city|village|town) of\b/g, "").replace(/\bsaint\b/g, "st").replace(/[^a-z]/g, "");
+function wrongTown(img, city) {
+  const m = /^\s*([^,]+?)\s*,\s*[^,]+?\s+(?:Co|County|Parish|Borough)\.?\s*,/.exec(String((img && img.l3) || ""));
+  if (!city || !m || !["pin", "block", "mile"].includes(img.mode) || townName(m[1]) === townName(city)) return "";
+  return ` WRONG TOWN? The point is inside the city limits of ${city}, not ${m[1]} (a mailing address can name the next town): write ${city} in the header's place and on line 3 with post_update, and check the department. Keep ${m[1]} only if it is a neighborhood of ${city}.`;
+}
 async function pointTown(env, img) {
   try {
     const u = new URL(String(env.IMAGE_BASE));
@@ -4253,7 +4261,7 @@ async function pointTown(env, img) {
     if (!bits.length) return null;
     const county = d.county ? ` in ${d.county}${d.st ? ", " + d.st : ""}` : "";
     const wrong = d.in_county === false ? ` WARNING: the point is in ${d.county}, not the county on line 3: check the coordinates.` : "";
-    return `map point given as coordinates${county}: ${bits.join("; ")}. Use it when the post's place has no town (PLACE RULES 2b).${wrong}`;
+    return `map point given as coordinates${county}: ${bits.join("; ")}. Use it when the post's place has no town (PLACE RULES 2b).${wrong}${wrongTown(img, d.incorporated)}`;
   } catch { return null; }
 }
 // Find the map point once, when a post is drafted or its image changes: the image Worker's /locate searches
@@ -4287,8 +4295,9 @@ async function locateMap(env, img) {
       const out = { ...img, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5) };
       if (d.mode && d.mode !== img.mode) out.mode = d.mode;
       const how = d.street_only ? ` (street only: "${img.q}" was not matched, so the map shows the road without a pin; ${fix.charAt(0).toLowerCase() + fix.slice(1)})` : "";
-      const town = d.town && d.county ? `; town on the map: ${d.town} (use it when the post's place has no town: "${d.town}, ${d.county.replace(/, ([A-Z]{2})$/, ", $1")}")` : "";
-      return { img: out, note: `map: ${d.name || "found"} [${d.source || "map"}]${d.county ? ", in " + d.county : ""}${how}${town}${noCounty}` };
+      const city = d.exact ? d.incorporated || "" : "", mapTown = city || d.town;
+      const town = mapTown && d.county ? `; town on the map: ${mapTown} (use it when the post's place has no town: "${mapTown}, ${d.county.replace(/, ([A-Z]{2})$/, ", $1")}")` : "";
+      return { img: out, note: `map: ${d.name || "found"} [${d.source || "map"}]${d.county ? ", in " + d.county : ""}${how}${town}${noCounty}${wrongTown(out, city)}` };
     }
     if (d.area_only) return { img, note: `map NOT FOUND: "${img.q}" has no match in ${d.county || "the county"}; the image shows ${d.name || "the area"} without a marker. ${fix}` };
     return { img, note: `map NOT FOUND: "${img.q}" was not found and the image cannot be drawn.${noCounty} ${fix}` };
@@ -5761,7 +5770,7 @@ async function mapCross(env, roads, county, town) {
   for (const pair of [found, [found[1], found[0]]]) {
     const same = roads.map((r, i) => sameStreet(r, pair[i]));
     if (!same.every((s) => s && s.kind)) continue;
-    return { said, found: true, crossing: true, map_name: d.name, town: d.town ? addrTitle(d.town) : undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: "pin",
+    return { said, found: true, crossing: true, map_name: d.name, town: d.incorporated || (d.town ? addrTitle(d.town) : undefined), lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: "pin",
       location: roads.map((r, i) => addrTitle(same[i].added || same[i].split ? fullRoadWord(pair[i]) : r)).join(" and ") };
   }
   return await crossRoads(env, none, roads, county, town);
@@ -5810,7 +5819,10 @@ async function mapAddress(env, a, county, town) {
   // The map's own name when the radio split it, said another road word, or said none and the map has that house number
   // ("3100 LOUISA" = Louisa Street, never a guessed "Louisa Road"); otherwise the words as said.
   const n = Number(a.num), title = addrTitle(same.split || !same.kind || (same.added && numbered) ? fullRoadWord(mapStreet) : a.street);
-  return { said, found: true, exact_number: numbered, map_name: d.name, town: /[a-z]/.test(d.town || "") ? d.town : addrTitle(d.town || "") || undefined, lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: numbered ? "block" : "road",
+  const mailTown = /[a-z]/.test(d.town || "") ? d.town : addrTitle(d.town || ""), city = numbered && d.incorporated ? d.incorporated : "";
+  const moved = city ? [near, mailTown].find((t) => t && townName(t) !== townName(city)) : "";
+  return { said, found: true, exact_number: numbered, map_name: d.name, town: city || mailTown || undefined,
+    ...(moved ? { town_note: `The address is inside the city limits of ${city}, not ${moved} (a mailing address can name the next town). Write ${city} in the header's place and on image line 3, unless the radio said ${moved} and it is a neighborhood of ${city}.` } : {}), lat: (+d.lat).toFixed(5), lon: (+d.lon).toFixed(5), mode: numbered ? "block" : "road",
     location: numbered ? `${n < 100 ? "0-100" : Math.floor(n / 100) * 100} block of ${title}` : title, ...(!sameTown && Array.isArray(d.also) && d.also.length ? { also: d.also } : {}) };
 }
 async function saidOnRadio(db, a, now) {
@@ -6453,7 +6465,7 @@ const POST_TOOLS = [
   },
   {
     name: "map_address",
-    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\", or two roads that meet, \"28TH STREET AND LOUISA STREET\"; no road word added that nobody said: \"3100 LOUISA\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. also = the same address elsewhere in the county: the paged department's area decides. other_county = that county has no such address, but the bordering county named there has the exact number, street and town (a city department working over the line): write that county in the header and on image line 3. Give the town, or the next county is not tried. roads_found (two roads): the map lacks the crossing but has these roads; they are verified and stay in the post, and next says where the point goes. found false without it = not on the map; nearest is only what the map offered instead.",
+    description: "Read-only. Look an address or road up on the map inside one county, before you leave it out of a post or hold a post over it. address = the words the radio used (\"259 UPPER BIG CREEK\", or two roads that meet, \"28TH STREET AND LOUISA STREET\"; no road word added that nobody said: \"3100 LOUISA\"), county = \"Lincoln County, WV\", town = the town heard or the paged department's town, if any. found true = the map has that house number (exact_number) or that road by the same name in that county: it is verified (ROAD CHECK 3), and location, town, lat, lon and mode are what to write. The town is the city or village whose limits the address is inside, whatever town was given; town_note says when that is not the town given or the mailing town. also = the same address elsewhere in the county: the paged department's area decides. other_county = that county has no such address, but the bordering county named there has the exact number, street and town (a city department working over the line): write that county in the header and on image line 3. Give the town, or the next county is not tried. roads_found (two roads): the map lacks the crossing but has these roads; they are verified and stay in the post, and next says where the point goes. found false without it = not on the map; nearest is only what the map offered instead.",
     inputSchema: { type: "object", required: ["address", "county"], properties: { address: { type: "string" }, county: { type: "string" }, town: { type: "string" } } },
   },
   {

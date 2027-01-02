@@ -93,6 +93,24 @@ async function censusAll(q) {
   } catch { return []; }
 }
 
+// The Census Bureau's own boundaries at a point: { "Incorporated Places": [...], "County Subdivisions": [...], Counties }.
+async function censusAt(lat, lon, ms) {
+  const u = new URL("https://geocoding.geo.census.gov/geocoder/geographies/coordinates");
+  u.searchParams.set("x", String(lon));
+  u.searchParams.set("y", String(lat));
+  u.searchParams.set("benchmark", "Public_AR_Current");
+  u.searchParams.set("vintage", "Current_Current");
+  u.searchParams.set("layers", "Incorporated Places,County Subdivisions,Counties");
+  u.searchParams.set("format", "json");
+  const c = await fetch(u, { signal: AbortSignal.timeout(ms) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  return (c && c.result && c.result.geographies) || {};
+}
+// The city or village whose limits the point is inside, "" for none.
+function cityIn(g) {
+  const inc = (g["Incorporated Places"] || [])[0];
+  return inc ? String(inc.BASENAME || inc.NAME || "").trim() : "";
+}
+
 // What is at a point, for a post whose map point came from coordinates (a mile marker, an intersection, a point
 // along a road): the community the map puts it in (Mapbox), and from the Census Bureau the incorporated city or
 // village it is inside and its township (only real townships: Kentucky's census divisions and West Virginia's
@@ -104,16 +122,9 @@ async function townAt(lat, lon, token) {
   mb.searchParams.set("latitude", String(lat));
   mb.searchParams.set("types", "neighborhood,locality,place");
   mb.searchParams.set("access_token", token);
-  const cs = new URL("https://geocoding.geo.census.gov/geocoder/geographies/coordinates");
-  cs.searchParams.set("x", String(lon));
-  cs.searchParams.set("y", String(lat));
-  cs.searchParams.set("benchmark", "Public_AR_Current");
-  cs.searchParams.set("vintage", "Current_Current");
-  cs.searchParams.set("layers", "Incorporated Places,County Subdivisions,Counties");
-  cs.searchParams.set("format", "json");
-  const [m, c] = await Promise.all([
+  const [m, g] = await Promise.all([
     fetch(mb, { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    fetch(cs, { signal: AbortSignal.timeout(10000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    censusAt(lat, lon, 10000),
   ]);
   const f = ((m && m.features) || [])[0];
   if (f) {
@@ -121,9 +132,7 @@ async function townAt(lat, lon, token) {
     out.community = (ctx.locality && ctx.locality.name) || (p.feature_type === "locality" ? p.name : "") || (ctx.place && ctx.place.name) || (p.feature_type === "place" ? p.name : "") || "";
     out.st = ((ctx.region && ctx.region.region_code) || "").toUpperCase();
   }
-  const g = (c && c.result && c.result.geographies) || {};
-  const inc = (g["Incorporated Places"] || [])[0];
-  if (inc) out.incorporated = String(inc.BASENAME || inc.NAME || "").trim();
+  out.incorporated = cityIn(g);
   const sub = (g["County Subdivisions"] || [])[0];
   if (sub && /\btownship$/i.test(String(sub.NAME || ""))) out.township = String(sub.BASENAME || "").trim() + " Township";
   const cty = (g.Counties || [])[0];
@@ -417,7 +426,12 @@ export default {
           also: ["address", "street"].includes(r.pick.type) ? uniq((r.candidates || []).filter((c) => c.type === r.pick.type && c.inCounty === true && exactAddress(c.name, r.pick.name) && metersApart(c, r.pick) > (c.type === "address" ? 1500 : 5000)).map((c) => c.name)).slice(0, 3) : [],
           exact: r.pick.type === "address", street_only: !!r.streetOnly, county, checked: !!want,
           // The community (or else the post office town) the map puts this point in, for a post whose place has no town.
-          town: r.pick.locality || r.pick.place || "", neighbor });
+          town: r.pick.locality || r.pick.place || "",
+          // THE TOWN IT IS REALLY IN (2027-01-01, Scioto OH): both geocoders name the post office's town, and New Boston's
+          // addresses are mailed as Portsmouth, so a New Boston fire was posted as Portsmouth. Only for a found address or
+          // crossing: a street's own point can be anywhere along it. Not for a house number only Census has: it estimates
+          // the point along the street (4490 Gallia Street, New Boston, came out 1.5 miles east, in Portsmouth).
+          incorporated: r.pick.type === "address" && !r.streetOnly && (r.pick.source === "Mapbox" || crossOf(r.pick.name)) ? cityIn(await censusAt(r.pick.lat, r.pick.lon, 8000)) : "", neighbor });
       }
       if (r.area) return Response.json({ found: false, area_only: true, lat: r.area.lat, lon: r.area.lon, name: r.area.name, mode: r.area.mode, county, checked: true, neighbor });
       return Response.json({ found: false, county, checked: !!want, neighbor });

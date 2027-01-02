@@ -108,6 +108,11 @@ for (const said of ["28TH STREET AND LORETTA", "28TH STREET & LORETTA STREET", "
   const x = await look(said);
   assert.deepEqual([x.found, x.location, x.town, x.mode, x.lat], [true, "28th Street and Loretta Street", "Mapletown", "pin", "38.10000"], said + JSON.stringify(x));
 }
+// The town whose limits the address is in, not its mailing town or the town that was asked for.
+maps["3728 SAMPLE AVENUE"] = { name: "3728 Sample Avenue, Mapletown, KY", town: "Mapletown", incorporated: "Newville" };
+{ const x = await look("3728 SAMPLE AVENUE"); assert.deepEqual([x.town, x.exact_number], ["Newville", true]); assert.match(x.town_note, /city limits of Newville, not Mapletown/); }
+maps["3728 SAMPLE AVENUE"].incorporated = "Mapletown";
+assert.equal((await look("3728 SAMPLE AVENUE")).town_note, undefined);
 const miss = await look("28TH STREET AND US 23"); // the map answers with one street only: not the crossing
 assert.equal(miss.found, false); assert.match(miss.next, /INTERSECTIONS/);
 assert.match(await look("GARBLED"), /^ERR .*address needs/);

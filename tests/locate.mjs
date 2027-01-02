@@ -37,6 +37,14 @@ answer = { ...answer, town: "Coal Grove" };
 const c1t = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });
 assert.match(c1t.image, /town on the map: Coal Grove .*"Coal Grove, Lawrence County, OH"/);
 
+// CITY LIMITS (2027-01-01): an address mailed as the next town is flagged; the same town, or a street alone, is not.
+answer = { ...answer, exact: true, incorporated: "Newville" };
+assert.match((await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base })).image, /town on the map: Newville .*WRONG TOWN\? .*city limits of Newville, not Coal Grove/);
+answer = { ...answer, incorporated: "Coal Grove" };
+assert.doesNotMatch((await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base })).image, /WRONG TOWN/);
+answer = { ...answer, exact: false, incorporated: "Newville" };
+assert.doesNotMatch((await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base })).image, /WRONG TOWN|Newville/);
+
 // Street only: saved as a road area, and the scribe is told the house number was not matched.
 answer = { found: true, lat: 38.5, lon: -82.6, name: "High Street", source: "Mapbox", mode: "road", street_only: true, county: "Lawrence County, OH", checked: true };
 const c2 = await mcp("post_create", { text: "🚗 Vehicle Crash · X\nY", image: base });

@@ -81,4 +81,36 @@ assert.equal(bad.status, 403);
   street = mb("2722 Little Rockcabin Rd, Mapletown, Kentucky 41500, United States");
   assert.equal((await locate(ask)).body.source, "Mapbox");
 }
+// CITY LIMITS (2027-01-01): the map mails the address as Portville, but it is inside Newville. A street alone is not checked.
+{
+  const ctx = { place: { name: "Portville" }, district: { name: "Scioto County" }, region: { region_code: "OH" } };
+  let type = "address", limits = "Newville", asked = 0;
+  globalThis.fetch = async (u) => {
+    u = new URL(String(u));
+    if (u.hostname === "api.mapbox.com") return Response.json({ features: [{ geometry: { coordinates: [-82.94, 38.74] }, properties: u.searchParams.get("types") === "district"
+      ? { feature_type: "district", name: "Scioto County", context: { region: { region_code: "OH" } } }
+      : { feature_type: type, full_address: "3700 Sample Avenue, Portville, Ohio 45600, United States", context: ctx } }] });
+    if (!u.pathname.endsWith("/coordinates")) return Response.json({ result: { addressMatches: [] } });
+    asked++;
+    return limits === null ? new Response("no", { status: 500 }) : Response.json(geo(limits, null, "Scioto County"));
+  };
+  const ask = { q: "3700 Sample Avenue, Portville, OH", l3: "Portville, Scioto Co, OH", mode: "block" };
+  r = await locate(ask);
+  assert.deepEqual([r.body.found, r.body.town, r.body.incorporated], [true, "Portville", "Newville"]);
+  limits = null; // Census down: the map point still comes back
+  r = await locate(ask);
+  assert.deepEqual([r.body.found, r.body.incorporated], [true, ""]);
+  // Only Census has the house number (an estimated point): the limits are not asked.
+  const mbFetch = globalThis.fetch; asked = 0;
+  globalThis.fetch = async (u) => { u = new URL(String(u));
+    if (u.hostname === "api.mapbox.com" && u.searchParams.get("types") !== "district") return Response.json({ features: [] });
+    if (u.hostname !== "api.mapbox.com" && !u.pathname.endsWith("/coordinates")) return Response.json({ result: { addressMatches: [{ matchedAddress: "3700 SAMPLE AVE, PORTVILLE, OH, 45600", coordinates: { x: -82.9, y: 38.7 }, addressComponents: { city: "PORTVILLE", state: "OH" }, geographies: { Counties: [{ NAME: "Scioto County" }] } }] } });
+    return mbFetch(u); };
+  r = await locate(ask);
+  assert.deepEqual([r.body.found, r.body.source, r.body.incorporated, asked], [true, "Census", "", 0]);
+  globalThis.fetch = mbFetch;
+  type = "street"; asked = 0;
+  r = await locate({ ...ask, q: "Sample Avenue, Portville, OH", mode: "road" });
+  assert.deepEqual([r.body.found, r.body.incorporated, asked], [true, "", 0]);
+}
 console.log("locate ok");
